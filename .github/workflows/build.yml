@@ -1,0 +1,306 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    # The project builds for x86_64-pc-windows-gnu (see rust-toolchain.toml),
+    # which needs a mingw linker instead of MSVC.
+    runs-on: windows-latest
+
+    env:
+      # Empty unless the repository has these secrets; the signing step keys off them.
+      CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
+      CERT_PFX_PASSWORD: ${{ secrets.CERT_PFX_PASSWORD }}
+      # A substring of the certificate subject, e.g. mandantes-cpa: signing has to come from
+      # the publisher the release claims, not from any certificate that happens to verify.
+      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+      # The gnu host this project links with cannot be named in rust-toolchain.toml, and
+      # the runner's default toolchain is the MSVC host, so pin it here instead.
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml asks for the windows-gnu host, which links with a mingw gcc.
+      # The runner image ships MSYS2, but which mingw environment it carries has moved
+      # between image versions (mingw64 -> ucrt64), so probe and install only if needed.
+      - name: Put a mingw gcc on PATH
+        shell: bash
+        run: |
+          for dir in /c/msys64/ucrt64/bin /c/msys64/mingw64/bin /c/msys64/clang64/bin; do
+            if [ -x "$dir/gcc.exe" ]; then
+              cygpath -w "$dir" >> "$GITHUB_PATH"
+              "$dir/gcc.exe" --version | head -1
+              exit 0
+            fi
+          done
+          echo "no mingw gcc in the image, installing the ucrt64 toolchain"
+          /c/msys64/usr/bin/bash.exe -lc 'pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc'
+          cygpath -w /c/msys64/ucrt64/bin >> "$GITHUB_PATH"
+          /c/msys64/ucrt64/bin/gcc.exe --version | head -1
+
+      # rust-toolchain.toml names the gnu host, which newer rustup refuses to parse
+      # ("target tuple in channel name"), so the runner selects the same toolchain here.
+      # RUSTUP_TOOLCHAIN (job env) outranks both that file and the runner's default host.
+      - name: Toolchain
+        run: |
+          Remove-Item -LiteralPath rust-toolchain.toml
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          rustup show
+          cargo --version
+
+      - name: Test
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release
+
+      # The MSI phases below prove the package works; this proves the bare exe stays up
+      # on its own, inside the numbers the README quotes, and shuts down when asked.
+      - name: Run the portable exe
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win32 {
+              // The window name is an IntPtr, not a string: PowerShell turns a $null string
+              // argument into an empty one, and FindWindowW would then only match untitled
+              // windows (which is how the readout window is created, but not the host).
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern IntPtr FindWindowW(string className, IntPtr windowName);
+              [DllImport("user32.dll")]
+              public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+          }
+          '@
+
+          Get-Process exchange-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $p = Start-Process 'target/release/exchange-tray.exe' -PassThru
+          Start-Sleep -Seconds 2
+          $hostWindow = [Win32]::FindWindowW('ExchangeTrayHost', [IntPtr]::Zero)
+          if ($hostWindow -eq [IntPtr]::Zero) { throw 'The app did not create its host window.' }
+
+          # The app has two threads of its own (UI and worker). A cold start also brings
+          # short-lived system threads into the process (11 on a 16-core machine, 8 on the
+          # runner, 3 once they wind down minutes later), so this is a ceiling plus "does
+          # not grow" rather than the settled number: a thread leaked per tick would show.
+          $first = 0
+          $most = 0
+          $mostPrivate = 0
+          for ($i = 0; $i -lt 15; $i++) {
+              Start-Sleep -Seconds 2
+              if ($p.HasExited) { throw "The app exited after $($i * 2) s with code $($p.ExitCode)." }
+              $p.Refresh()
+              $threads = $p.Threads.Count
+              if ($i -eq 0) { $first = $threads }
+              $most = [math]::Max($most, $threads)
+              $mostPrivate = [math]::Max($mostPrivate, $p.PrivateMemorySize64)
+          }
+          '{0:N2} MB private, {1} threads now (first {2}, most {3})' -f ($mostPrivate / 1MB), $threads, $first, $most
+          if ($mostPrivate -ge 15MB) { throw "Private memory budget is 15 MB, saw $([math]::Round($mostPrivate / 1MB, 2)) MB." }
+          if ($most -gt 20) { throw "Thread count ran to $most; more than 20 is not sane for this app." }
+          if ($threads -gt $first) { throw "Thread count grew from $first to $threads over 30 s." }
+
+          # Close it the way the menu's Exit does, so the real shutdown path runs.
+          [Win32]::PostMessageW($hostWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+          if (-not $p.WaitForExit(5000)) { $p.Kill(); throw 'The app did not exit on WM_CLOSE.' }
+          if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode) after WM_CLOSE." }
+          'exited cleanly'
+
+      # build.ps1 installs WiX 5 into .tools and runs wix msi validate, so the
+      # package has to pass the Windows Installer ICE checks to get this far.
+      - name: Build and validate the installer
+        shell: pwsh
+        run: |
+          $buildArgs = @{ SkipBuild = $true }
+          if ($env:CERT_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+            $buildArgs.PfxPath = $pfx
+            $buildArgs.PfxPassword = ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force
+          }
+          ./installer/build.ps1 @buildArgs
+
+      # With a certificate, the artifacts must come out Valid, timestamped and from the
+      # expected publisher -- the MSI included, since the exe is signed before packaging.
+      # Without one the same check reports "not signed", so the run says what a user will
+      # see instead of claiming a signature that is not there.
+      - name: Verify the signatures
+        shell: pwsh
+        run: |
+          $files = @('target/release/exchange-tray.exe') + @(Get-ChildItem 'target/dist/ExchangeTray-*-x64.msi' -File | ForEach-Object FullName)
+          $check = @{ Path = $files }
+          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
+          if (-not $env:CERT_PFX_BASE64) {
+            $check.AllowUnsigned = $true
+            Write-Host '::warning::No certificate in this repository: the artifacts are not code-signed and Windows will call the publisher unknown.'
+          }
+          ./installer/verify-signature.ps1 @check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exchange-tray-x86_64-pc-windows-gnu
+          path: |
+            target/release/exchange-tray.exe
+            target/dist/ExchangeTray-*-x64.msi
+            target/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  installer:
+    # The MSI from the windows job, used the way a person does: install, repair, a later
+    # version over it, then uninstall. The runner has no Explorer shell, so verify.ps1
+    # stops and starts the widget by process instead of by clicking.
+    needs: windows
+    runs-on: windows-latest
+
+    env:
+      CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
+      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Restores target/release/exchange-tray.exe and target/dist/*.msi, so the
+      # acceptance test runs against exactly what the build job produced.
+      - uses: actions/download-artifact@v4
+        with:
+          name: exchange-tray-x86_64-pc-windows-gnu
+          path: target
+
+      # The upgrade phase builds a later version with the same pinned WiX.
+      - name: Get WiX
+        shell: pwsh
+        run: ./installer/wix.ps1
+
+      - name: Install
+        shell: pwsh
+        run: ./installer/verify.ps1 -Phase install
+
+      # The MSI carries its own copy of the exe, and that installed file is what a user
+      # actually runs. A signature that only made it onto target/dist fails here.
+      - name: The installed exe carries the signature
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Exchange Tray\exchange-tray.exe'
+          $check = @{ Path = @($exe) }
+          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
+          if (-not $env:CERT_PFX_BASE64) {
+            $check.AllowUnsigned = $true
+            Write-Host '::warning::The installed exe is not code-signed.'
+          }
+          ./installer/verify-signature.ps1 @check
+
+      - name: Repair
+        shell: pwsh
+        run: ./installer/verify.ps1 -Phase repair
+
+      - name: Upgrade
+        shell: pwsh
+        run: ./installer/verify.ps1 -Phase upgrade
+
+      - name: Uninstall
+        shell: pwsh
+        run: ./installer/verify.ps1 -Phase uninstall
+
+  release:
+    # A v* tag publishes the files the two jobs above just built and accepted, so a
+    # release needs no hand-downloaded artifact. It waits for `installer` too: a package
+    # that fails install, repair, upgrade or uninstall should never become a release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, installer]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    env:
+      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same bytes the acceptance phases ran against, not a rebuild.
+      - uses: actions/download-artifact@v4
+        with:
+          name: exchange-tray-x86_64-pc-windows-gnu
+          path: target
+
+      # A v0.2.0 tag on a tree that still says 0.1.0 would ship a mislabelled MSI.
+      - name: Check the tag matches Cargo.toml
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+      # Recorded for the notes below and for the post-upload check.
+      - name: Note whether the assets are signed
+        shell: pwsh
+        run: |
+          $status = (Get-AuthenticodeSignature 'target/release/exchange-tray.exe').Status
+          # Add-Content, not >>: PowerShell 7 will not redirect the output of an if
+          # statement, which failed this step on every tag.
+          $signed = if ($status -eq 'Valid') { 'true' } else { 'false' }
+          Add-Content -Path $env:GITHUB_ENV -Value "SIGNED=$signed"
+          "signature status of the exe: $status"
+
+      # Set the repository variable SIGNING_REQUIRED to true once a certificate is in place:
+      # from then on an unsigned or untrusted artifact fails the release instead of shipping.
+      - name: Require a signature before publishing
+        if: vars.SIGNING_REQUIRED == 'true'
+        shell: pwsh
+        run: |
+          $files = @('target/release/exchange-tray.exe') + @(Get-ChildItem 'target/dist/ExchangeTray-*-x64.msi' -File | ForEach-Object FullName)
+          $check = @{ Path = $files }
+          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
+          ./installer/verify-signature.ps1 @check
+
+      - name: Create the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(target/release/exchange-tray.exe target/dist/ExchangeTray-*-x64.msi target/dist/SHA256SUMS.txt)
+          # Creating the release in the web UI also pushes the tag, so by the time this runs
+          # there may already be one (draft or published): add the files to it instead of
+          # failing on "release already exists".
+          # A release says what it is: signed, or honestly unsigned with the check that
+          # still works (the published hashes).
+          notes="Exchange Tray $GITHUB_REF_NAME"
+          if [ "$SIGNED" = "true" ]; then
+            notes="$notes"$'\n\n'"Code-signed; verify with \`Get-AuthenticodeSignature\` (README → Signing)."
+          else
+            notes="$notes"$'\n\n'"**These binaries are not code-signed**, so Windows shows an unknown publisher on first run. Check the SHA-256 in \`SHA256SUMS.txt\`, or build from source. See README → Signing."
+          fi
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --notes "$notes" \
+              --verify-tag \
+              "${assets[@]}"
+          fi
+
+      # What CI signed and what GitHub serves are two claims; this checks the second, on
+      # the bytes a user downloads.
+      - name: Verify the published assets
+        if: env.SIGNED == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'published'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download $env:GITHUB_REF_NAME --dir $dir --pattern '*.exe' --pattern '*.msi'
+          $files = @(Get-ChildItem $dir -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object FullName)
+          if (-not $files) { throw 'The release has no exe or MSI to check.' }
+          $check = @{ Path = $files }
+          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
+          ./installer/verify-signature.ps1 @check
