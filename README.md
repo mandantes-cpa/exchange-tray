@@ -29,14 +29,15 @@ PHP 64.09 ↗          ← the whole UI, in the notification area
 
 ### With the installer
 
-1. Take `ExchangeTray-<version>-x64.msi` from a release.
+1. Take `ExchangeTray-<version>-x64.msi` from a release. `<version>` is the release tag's number,
+   which is also the `version` in `Cargo.toml`.
 2. Double-click it. It installs for your account only: no administrator prompt, no UAC.
 3. You get a Start menu shortcut, an entry in Settings → Apps, and **Start with Windows** switched
    on, so the widget is back after a reboot. Turn that off from the widget's menu if you would
    rather start it yourself.
 4. Remove it the way any other program is removed: see [Uninstall](#uninstall).
 
-Scripted install: `msiexec /i ExchangeTray-0.1.15-x64.msi /qn`.
+Scripted install: `msiexec /i ExchangeTray-<version>-x64.msi /qn`.
 
 ### Portable
 
@@ -151,7 +152,7 @@ it never silently shows a different pair than the file asks for.
 
 1. Settings → Apps → **Exchange Tray** → **Uninstall**. A running widget is closed for you, and its
    files, Start menu shortcut and autostart entry go with it. From a script:
-   `msiexec /x ExchangeTray-0.1.15-x64.msi`.
+   `msiexec /x ExchangeTray-<version>-x64.msi`.
 2. Your settings and cache are deliberately left alone, so a reinstall keeps your pair. Delete
    `%APPDATA%\ExchangeTray` and `%LOCALAPPDATA%\ExchangeTray` to be rid of them.
 3. Delete the Wise token if you saved one: Control Panel → Credential Manager → Windows
@@ -316,7 +317,7 @@ SmartScreen read — is the judge either way:
 Every release ships `SHA256SUMS.txt` beside the exe and the MSI:
 
 ```powershell
-Get-FileHash .\ExchangeTray-0.1.15-x64.msi -Algorithm SHA256
+Get-FileHash .\ExchangeTray-<version>-x64.msi -Algorithm SHA256
 # compare the hash with the line for that file in SHA256SUMS.txt
 ```
 
@@ -327,7 +328,7 @@ signature closes that gap.
 A signed release is checked with the same API Windows and SmartScreen use:
 
 ```powershell
-Get-AuthenticodeSignature .\ExchangeTray-0.1.15-x64.msi |
+Get-AuthenticodeSignature .\ExchangeTray-<version>-x64.msi |
     Format-List Status, SignerCertificate, TimeStamperCertificate
 ```
 
