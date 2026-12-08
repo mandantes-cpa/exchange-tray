@@ -77,7 +77,6 @@ pub struct Shared {
 pub struct Display {
     pub line: String,
     pub tooltip: String,
-    pub stale: bool,
 }
 
 /// A fetch that worked. `token_rejected` is set when Wise refused the token and
@@ -213,6 +212,24 @@ impl Shared {
     /// Keep the worker pointed at the pair and source currently on screen.
     pub fn set_config(&self, cfg: Config) {
         *self.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+        // The readout is built from these settings, so this is a state change like
+        // any other and has to invalidate what the UI already drew.
+        self.version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether the rate on screen counts as stale right now.
+    ///
+    /// The UI asks this on every tick, so it is deliberately the cheap half of
+    /// `describe`: no formatting, no allocation, and the same rule, so the two
+    /// cannot disagree about the stale mark.
+    pub fn is_stale(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let date = guard
+            .snap
+            .as_ref()
+            .map(|s| s.date.as_str())
+            .unwrap_or("");
+        rates::stale_reason(date, guard.fetched_at, rates::now_unix()).is_some()
     }
 
     /// Whether Wise refused the token on the last fetch.
@@ -306,11 +323,7 @@ impl Shared {
             tooltip.truncate(cut);
         }
 
-        Display {
-            line,
-            tooltip,
-            stale: stale.is_some(),
-        }
+        Display { line, tooltip }
     }
 }
 
@@ -498,6 +511,43 @@ mod tests {
         let shared = Shared::cold_start(cfg.clone(), Some(notice.to_string()));
         let display = shared.describe(&cfg);
         assert!(display.tooltip.starts_with(notice), "{}", display.tooltip);
+    }
+
+    #[test]
+    fn the_cheap_stale_answer_matches_the_line_it_produces() {
+        let cfg = Config::default();
+        let shared = Shared::cold_start(cfg.clone(), None);
+
+        // Nothing on screen, whatever this machine's cache happens to hold.
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.snap = None;
+            guard.fetched_at = 0;
+        }
+        assert!(shared.is_stale());
+
+        // Yesterday's publication, fetched a minute ago: the line carries no mark.
+        let now = rates::now_unix();
+        let yesterday = rates::civil_from_days((now / 86_400) as i64 - 1);
+        let mut rates = BTreeMap::new();
+        rates.insert("USD".to_string(), 1.0);
+        rates.insert("PHP".to_string(), 64.0);
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.snap = Some(Snapshot {
+                date: format!("{:04}-{:02}-{:02}", yesterday.0, yesterday.1, yesterday.2),
+                time: None,
+                rates: rates.clone(),
+            });
+            guard.fetched_at = now - 60;
+        }
+        assert!(!shared.is_stale());
+        assert!(!shared.describe(&cfg).line.ends_with('·'));
+
+        // The same snapshot two days later: stale, and the line says so.
+        shared.inner.lock().unwrap().fetched_at = now - 48 * 3600;
+        assert!(shared.is_stale());
+        assert!(shared.describe(&cfg).line.ends_with('·'));
     }
 
     #[test]

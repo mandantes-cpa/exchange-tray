@@ -117,7 +117,9 @@ struct App {
     owner: HWND,
     text: Vec<u16>,
     stale: bool,
-    seen_version: u64,
+    /// The state the text and tooltip were built from: worker version and stale
+    /// flag. Equal means an idle tick has nothing to compose, measure or compare.
+    rendered: Option<(u64, bool)>,
     tray_sig: String,
     tray_added: bool,
     tooltip: HWND,
@@ -207,7 +209,7 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
         owner: no_hwnd(),
         text: widget::wide("—"),
         stale: false,
-        seen_version: u64::MAX,
+        rendered: None,
         tray_sig: String::new(),
         tray_added: false,
         tooltip: no_hwnd(),
@@ -298,8 +300,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             0
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
-            (*p).geo = None;
-            relayout(&mut *p);
+            let a = &mut *p;
+            // Light or dark is read here, not on every tick: this is the message
+            // Windows broadcasts when the personalisation setting changes.
+            a.dark = !system_is_light();
+            a.geo = None;
+            relayout(a);
             0
         }
         WM_DESTROY => {
@@ -864,19 +870,23 @@ unsafe fn relayout(a: &mut App) {
         a.presented = None;
     }
 
-    let display = a.shared.describe(&a.cfg);
-    a.text = widget::wide(&display.line);
-    a.stale = display.stale;
-    if display.tooltip != a.tray_sig {
-        a.tray_sig = display.tooltip.clone();
-        a.tooltip_text = widget::wide(&display.tooltip);
-        update_tooltip(a);
-        tray_update(a);
+    // Only a new worker state or the stale mark crossing can change what the
+    // readout says, and both are cheap to ask for. The strings, the tooltip and
+    // the menu-size calculation are then built only when one of them moved, so a
+    // tick that changes nothing allocates nothing.
+    let version = a.shared.version.load(Ordering::Relaxed);
+    a.stale = a.shared.is_stale();
+    if a.rendered != Some((version, a.stale)) {
+        let display = a.shared.describe(&a.cfg);
+        a.text = widget::wide(&display.line);
+        a.rendered = Some((version, a.stale));
+        if display.tooltip != a.tray_sig {
+            a.tray_sig = display.tooltip.clone();
+            a.tooltip_text = widget::wide(&display.tooltip);
+            update_tooltip(a);
+            tray_update(a);
+        }
     }
-
-    let dark = !system_is_light();
-    let theme_changed = dark != a.dark;
-    a.dark = dark;
 
     let dpi = GetDpiForWindow(a.widget);
     if dpi != 0 && dpi != a.dpi {
@@ -922,9 +932,6 @@ unsafe fn relayout(a: &mut App) {
         dpi: a.dpi,
     };
     if a.geo == Some(geo) {
-        if theme_changed {
-            InvalidateRect(a.widget, null(), 0);
-        }
         return;
     }
     a.geo = Some(geo);
@@ -1122,9 +1129,7 @@ unsafe fn on_state_timer(p: *mut App) {
 }
 
 unsafe fn on_timer(p: *mut App) {
-    let a = &mut *p;
-    a.seen_version = a.shared.version.load(Ordering::Relaxed);
-    relayout(a);
+    relayout(&mut *p);
 }
 
 unsafe fn on_dpi(p: *mut App, wparam: WPARAM) {
@@ -1619,6 +1624,7 @@ unsafe fn apply_pair(a: &mut App, next_from: Option<String>, next_to: Option<Str
         a.shared.set_config(a.cfg.clone());
         // Wise only returns the pair that was asked for, so fetch it now.
         let _ = a.tx.send(Msg::Refresh);
+        a.rendered = None;
         a.geo = None;
         relayout(a);
     }
@@ -1633,6 +1639,9 @@ unsafe fn on_command(p: *mut App, id: usize) {
             let a = &mut *p;
             a.cfg.swap();
             a.cfg.save();
+            // The worker fetches the pair it is told about, so tell it.
+            a.shared.set_config(a.cfg.clone());
+            a.rendered = None;
             a.geo = None;
             relayout(a);
         }
@@ -1641,6 +1650,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
             a.cfg.symbols = !a.cfg.symbols;
             a.cfg.save();
             // A sign is not the width of a code, so measure the line again.
+            a.rendered = None;
             a.geo = None;
             relayout(a);
         }
@@ -1672,6 +1682,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
                 a.shared.set_config(a.cfg.clone());
                 a.shared.forget_previous();
                 let _ = a.tx.send(Msg::Refresh);
+                a.rendered = None;
                 a.geo = None;
                 relayout(a);
             }

@@ -196,7 +196,7 @@ The release profile uses `opt-level = "s"`, fat LTO, `panic = "abort"` and `stri
 | Executable | ~650 KB |
 | Private memory | ~3 MB |
 | Threads | two of its own (UI and worker); the rest belong to the network stack, so Task Manager reads 5–11, and the count settles without growing |
-| Idle CPU | below 0.05 % — the UI tick runs every 2 s and only repaints on change |
+| Idle CPU | below 0.05 % — the 2 s tick reads no registry and builds no strings unless the worker's state or the stale mark changed, and repaints only when the pixels would differ |
 
 CI starts the portable exe on a runner, requires it to keep its host window, stay under 15 MB
 private and not grow its threads over 30 s, then closes it through its own window and fails if
