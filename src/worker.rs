@@ -282,7 +282,7 @@ impl Shared {
             cfg.decimals,
             cfg.show_pair,
             cfg.symbols,
-            cfg.show_delta,
+            cfg.show_trend,
             stale.is_some(),
         );
         let detail = rates::format_tooltip(

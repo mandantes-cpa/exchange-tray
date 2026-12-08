@@ -130,7 +130,7 @@ contains comments explaining each line. The options are:
 | `decimals` | `2` | How many decimal places to show (0–8). |
 | `show_pair` | `false` | Show `USD/PHP` in front of the number. |
 | `symbols` | `false` | Show currency signs instead of codes. |
-| `show_delta` | `true` | Show the up/down arrow. |
+| `show_trend` | `true` | Show the up/down arrow. |
 | `refresh_minutes` | `60` | How often to fetch a new rate. |
 | `source` | `wise` | `wise` for the live rate, `ecb` for the daily reference rate. |
 

@@ -15,7 +15,12 @@ pub struct Config {
     pub show_pair: bool,
     /// Write currencies with their signs ("$/₱ 64.04") rather than their codes.
     pub symbols: bool,
-    pub show_delta: bool,
+    /// Show the up/down trend arrow after the number.
+    ///
+    /// Settings files written before this was named for what it draws still say
+    /// `show_delta`; the alias keeps them meaning the same thing.
+    #[serde(alias = "show_delta")]
+    pub show_trend: bool,
     pub refresh_minutes: u64,
     /// "ecb" (daily reference rates) or "wise" (live rates).
     pub source: String,
@@ -29,7 +34,7 @@ impl Default for Config {
             decimals: 2,
             show_pair: false,
             symbols: false,
-            show_delta: true,
+            show_trend: true,
             refresh_minutes: 60,
             source: "wise".to_string(),
         }
@@ -58,8 +63,8 @@ show_pair = false
 # when both sides have one.
 symbols = false
 
-# up/down arrow against the previous reference date
-show_delta = true
+# up/down arrow when the rate moved since the previous reference date
+show_trend = true
 
 # how often to re-read the feed (minutes)
 refresh_minutes = 60
@@ -430,6 +435,19 @@ mod tests {
         let mut c = Config::default();
         c.swap();
         assert_eq!((c.from.as_str(), c.to.as_str()), ("PHP", "USD"));
+    }
+
+    /// Files written by an older build name this option `show_delta`; an update
+    /// must not quietly turn the arrow back on for somebody who turned it off.
+    #[test]
+    fn the_older_delta_key_still_sets_the_trend_arrow() {
+        let (dir, file) = scratch("olddelta");
+        std::fs::write(&file, "from = \"USD\"\nshow_delta = false\n").expect("write");
+
+        let (cfg, notice) = Config::load_at(&file);
+        assert_eq!(notice, None, "a readable file is not a complaint");
+        assert!(!cfg.show_trend, "the old name still turns the arrow off");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file of its own, so the tests never touch the real settings.

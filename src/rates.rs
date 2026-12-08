@@ -255,7 +255,7 @@ pub fn format_line(
     decimals: usize,
     show_pair: bool,
     symbols: bool,
-    show_delta: bool,
+    show_trend: bool,
     stale: bool,
 ) -> String {
     let mut line = match value {
@@ -263,7 +263,7 @@ pub fn format_line(
         Some(v) => {
             let head = head_for(base, quote, show_pair, symbols);
             let mut text = format!("{head} {}", fmt_value(v, decimals));
-            if show_delta {
+            if show_trend {
                 if let Some(prev) = previous {
                     let epsilon = 10f64.powi(-(decimals.min(8) as i32)) / 2.0;
                     if v > prev + epsilon {
