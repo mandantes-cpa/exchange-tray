@@ -876,7 +876,8 @@ unsafe fn relayout(a: &mut App) {
     // tick that changes nothing allocates nothing.
     let version = a.shared.version.load(Ordering::Relaxed);
     a.stale = a.shared.is_stale();
-    if a.rendered != Some((version, a.stale)) {
+    let recomposed = a.rendered != Some((version, a.stale));
+    if recomposed {
         let display = a.shared.describe(&a.cfg);
         a.text = widget::wide(&display.line);
         a.rendered = Some((version, a.stale));
@@ -932,6 +933,13 @@ unsafe fn relayout(a: &mut App) {
         dpi: a.dpi,
     };
     if a.geo == Some(geo) {
+        // The number can change without its width changing, and a window that is
+        // not invalidated keeps the pixels it already has: without this, a rate
+        // that moves 64.20 -> 64.30 would keep showing 64.20 until something else
+        // happened to repaint it.
+        if recomposed {
+            InvalidateRect(a.widget, null(), 0);
+        }
         return;
     }
     a.geo = Some(geo);
@@ -1608,6 +1616,18 @@ unsafe fn open_menu(p: *mut App) {
     PostMessageW(host, WM_NULL, 0, 0);
 }
 
+/// Save the settings, hand them to the worker and lay the readout out again.
+///
+/// The worker's state version is what tells the readout its text is out of date,
+/// so every settings change goes through `set_config` rather than clearing the
+/// render cache from each menu branch.
+unsafe fn settings_changed(a: &mut App) {
+    a.cfg.save();
+    a.shared.set_config(a.cfg.clone());
+    a.geo = None;
+    relayout(a);
+}
+
 /// Apply a pair picked in the menu, saving and redrawing only if it changed.
 unsafe fn apply_pair(a: &mut App, next_from: Option<String>, next_to: Option<String>) {
     let mut changed = false;
@@ -1620,13 +1640,9 @@ unsafe fn apply_pair(a: &mut App, next_from: Option<String>, next_to: Option<Str
         }
     }
     if changed {
-        a.cfg.save();
-        a.shared.set_config(a.cfg.clone());
         // Wise only returns the pair that was asked for, so fetch it now.
         let _ = a.tx.send(Msg::Refresh);
-        a.rendered = None;
-        a.geo = None;
-        relayout(a);
+        settings_changed(a);
     }
 }
 
@@ -1638,21 +1654,13 @@ unsafe fn on_command(p: *mut App, id: usize) {
         ID_SWAP => {
             let a = &mut *p;
             a.cfg.swap();
-            a.cfg.save();
-            // The worker fetches the pair it is told about, so tell it.
-            a.shared.set_config(a.cfg.clone());
-            a.rendered = None;
-            a.geo = None;
-            relayout(a);
+            settings_changed(a);
         }
         ID_SYMBOLS => {
             let a = &mut *p;
             a.cfg.symbols = !a.cfg.symbols;
-            a.cfg.save();
             // A sign is not the width of a code, so measure the line again.
-            a.rendered = None;
-            a.geo = None;
-            relayout(a);
+            settings_changed(a);
         }
         ID_COPY => {
             let text = {
@@ -1678,13 +1686,9 @@ unsafe fn on_command(p: *mut App, id: usize) {
             let wanted = if id == ID_SOURCE_WISE { "wise" } else { "ecb" };
             if a.cfg.source != wanted {
                 a.cfg.source = wanted.to_string();
-                a.cfg.save();
-                a.shared.set_config(a.cfg.clone());
                 a.shared.forget_previous();
                 let _ = a.tx.send(Msg::Refresh);
-                a.rendered = None;
-                a.geo = None;
-                relayout(a);
+                settings_changed(a);
             }
         }
         ID_TOKEN => {
@@ -1701,12 +1705,9 @@ unsafe fn on_command(p: *mut App, id: usize) {
             // A token only means anything to the Wise source, and the menu says
             // what happened, so nothing else needs confirming.
             a.cfg.source = "wise".to_string();
-            a.cfg.save();
-            a.shared.set_config(a.cfg.clone());
             a.shared.forget_previous();
             let _ = a.tx.send(Msg::Refresh);
-            a.geo = None;
-            relayout(a);
+            settings_changed(a);
         }
         ID_TOKEN_HELP => {
             let operation = widget::wide("open");

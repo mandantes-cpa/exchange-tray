@@ -1,6 +1,6 @@
 [package]
 name = "exchange-tray"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2021"
 description = "Exchange rate docked into the Windows 11 taskbar, from Wise's mid-market rate or the ECB"
 repository = "https://github.com/mandantes-cpa/exchange-tray"
