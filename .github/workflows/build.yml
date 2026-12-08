@@ -274,9 +274,10 @@ jobs:
           # still works (the published hashes).
           notes="Exchange Tray $GITHUB_REF_NAME"
           if [ "$SIGNED" = "true" ]; then
-            notes="$notes"$'\n\n'"Code-signed; verify with \`Get-AuthenticodeSignature\` (README → Signing)."
+            notes="$notes"$'\n\n'"Code-signed: check with \`Get-AuthenticodeSignature\` that the status is Valid and the publisher is the one you expect."
           else
-            notes="$notes"$'\n\n'"**These binaries are not code-signed**, so Windows shows an unknown publisher on first run. Check the SHA-256 in \`SHA256SUMS.txt\`, or build from source. See README → Signing."
+            notes="$notes"$'\n\n'"**These binaries are not code-signed**, so Windows shows an unknown publisher on first run. If Windows warns, choose **More info → Run anyway**."
+            notes="$notes"$'\n\n'"\`SHA256SUMS.txt\` lists the SHA-256 of both files if you want to check what you downloaded. The README's Install section explains the warning and the steps."
           fi
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
