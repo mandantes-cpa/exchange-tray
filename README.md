@@ -5,9 +5,7 @@
 Exchange Tray shows a single currency rate next to the clock, so you can glance at it while you work.
 It is drawn to look like part of the taskbar:
 
-```
-PHP 64.09 ↗
-```
+![Exchange Tray's readout in the Windows 11 taskbar, left of the notification area and the clock](docs/readout.png)
 
 Hover over it to see where the number comes from, when it was last updated, and whether it is still
 current.
