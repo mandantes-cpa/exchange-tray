@@ -46,10 +46,6 @@ current.
 
 To remove it later, see [Uninstall](#uninstall).
 
-> **Is the Releases page empty?** Then no downloadable version has been published yet. In that case
-> the only options are to build it from the source in this repository (the scripts in the `installer`
-> folder do this) or to use a copy built by someone you trust.
-
 > **A Windows warning on first run.** The app is not code-signed yet, so Windows calls the publisher
 > unknown and may show *Windows protected your PC*. Click **More info → Run anyway**. This warning
 > comes from the missing signature, not from anything the app does.
@@ -58,7 +54,8 @@ To remove it later, see [Uninstall](#uninstall).
 
 There is no installation: it is a single `exchange-tray.exe`.
 
-1. Get `exchange-tray.exe` from a release, or build it.
+1. Download `exchange-tray.exe` from the
+   [Releases page](https://github.com/mandantes-cpa/exchange-tray/releases).
 2. Put it in a folder you plan to keep, for example `Documents\Exchange Tray`.
 3. Double-click it. The readout appears next to the clock.
 4. If you want it to start with Windows, right-click the tray icon and choose **Start with Windows**.
@@ -107,7 +104,7 @@ rate API:
 3. Paste the token and click **Save**.
 
 The token is kept in **Windows Credential Manager**, encrypted for your Windows account. It is never
-written into a settings file or a log. To remove it, open **Wise token…** and save an empty box.
+written into a settings file or a log. To remove it, open **Wise token...** and save an empty box.
 
 If Wise ever refuses the token (expired or revoked), the app quietly goes back to the public feed, the
 menu shows **Wise token... (rejected)**, and hovering the readout tells you why.
