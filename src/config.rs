@@ -32,10 +32,10 @@ impl Default for Config {
             from: "USD".to_string(),
             to: "PHP".to_string(),
             decimals: 2,
-            show_pair: false,
+            show_pair: true,
             symbols: false,
             show_trend: true,
-            refresh_minutes: 60,
+            refresh_minutes: 15,
             source: "wise".to_string(),
         }
     }
@@ -56,7 +56,7 @@ to = "{to}"
 decimals = 2
 
 # true -> "USD/PHP 63.99", false -> "PHP 63.99"
-show_pair = false
+show_pair = true
 
 # true -> "$/₱ 63.99". Signs come from the CLDR data for every currency that has
 # one of its own; the rest keep their code, and a pair is only written in signs
@@ -66,8 +66,11 @@ symbols = false
 # up/down arrow when the rate moved since the previous reference date
 show_trend = true
 
-# how often to re-read the feed (minutes)
-refresh_minutes = 60
+# how often to re-read the live Wise rate (minutes). The ECB publishes once a
+# working day, so with that source the app asks about once a day whatever this
+# says. The app also fetches when the menu opens on an old value, when the PC
+# wakes, and when you unlock the screen.
+refresh_minutes = 15
 
 # rate source: "wise" = Wise live mid-market rate (recommended), "ecb" = ECB
 # daily reference rates. Wise needs no account: without a token the app reads
@@ -161,7 +164,7 @@ impl Config {
 
         self.decimals = self.decimals.min(8);
         if self.refresh_minutes == 0 {
-            self.refresh_minutes = 60;
+            self.refresh_minutes = 15;
         }
         self.source = self.source.trim().to_ascii_lowercase();
         if self.source != "wise" {
@@ -364,6 +367,7 @@ mod tests {
         assert_eq!(c.to, "PHP");
         assert_eq!(c.decimals, 2);
         assert_eq!(c.source, "wise");
+        assert!(c.show_pair, "a fresh install shows which pair it is");
     }
 
     #[test]

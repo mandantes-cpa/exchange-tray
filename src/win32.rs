@@ -32,6 +32,8 @@ pub type HGDIOBJ = *mut c_void;
 pub type HKEY = *mut c_void;
 pub type HGLOBAL = *mut c_void;
 pub type HANDLE = *mut c_void;
+pub type FARPROC = *mut c_void;
+pub type PCSTR = *const u8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -217,12 +219,34 @@ pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_POWERBROADCAST: u32 = 0x0218;
+/// A lock, unlock or other session change, from `WTSRegisterSessionNotification`.
+pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+pub const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+pub const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+pub const WTS_SESSION_LOCK: usize = 0x7;
+pub const WTS_SESSION_UNLOCK: usize = 0x8;
+pub const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_THEMECHANGED: u32 = 0x031A;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_USER: u32 = 0x0400;
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
+pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
+
+/// `DwmSetWindowAttribute`: the dark caption of a window.
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const GW_CHILD: u32 = 5;
+pub const WM_SETICON: u32 = 0x0080;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_DEFAULTCOLOR: u32 = 0;
+pub const ICON_SMALL: usize = 0;
+pub const ICON_BIG: usize = 1;
+pub const SM_CXICON: i32 = 11;
+pub const SM_CXSMICON: i32 = 49;
+pub const GW_HWNDNEXT: u32 = 2;
 
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
@@ -308,10 +332,6 @@ pub const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24;
 pub const TTM_ADDTOOLW: u32 = WM_USER + 50;
 pub const TTM_UPDATETIPTEXTW: u32 = WM_USER + 57;
 
-pub const MB_OK: u32 = 0x0000_0000;
-pub const MB_ICONINFORMATION: u32 = 0x0000_0040;
-pub const MB_ICONERROR: u32 = 0x0000_0010;
-
 pub const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 pub const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
 pub const REG_SZ: u32 = 1;
@@ -360,6 +380,7 @@ extern "system" {
     pub fn WindowFromPoint(point: POINT) -> HWND;
     pub fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
     pub fn GetClassNameW(hwnd: HWND, buffer: *mut u16, length: i32) -> i32;
+    pub fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
     pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn GetParent(hwnd: HWND) -> HWND;
@@ -394,6 +415,15 @@ extern "system" {
     pub fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
     pub fn RegisterWindowMessageW(name: PCWSTR) -> u32;
     pub fn LoadIconW(instance: HINSTANCE, name: PCWSTR) -> HICON;
+    pub fn LoadImageW(
+        instance: HINSTANCE,
+        name: PCWSTR,
+        kind: u32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> HANDLE;
+    pub fn DestroyIcon(icon: HICON) -> BOOL;
     pub fn LoadCursorW(instance: HINSTANCE, name: PCWSTR) -> HCURSOR;
     pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     pub fn GetCursorPos(point: *mut POINT) -> BOOL;
@@ -409,7 +439,6 @@ extern "system" {
         hwnd: HWND,
         rect: *const RECT,
     ) -> BOOL;
-    pub fn MessageBoxW(hwnd: HWND, text: PCWSTR, caption: PCWSTR, flags: u32) -> i32;
     pub fn OpenClipboard(hwnd: HWND) -> BOOL;
     pub fn EmptyClipboard() -> BOOL;
     pub fn SetClipboardData(format: u32, data: HANDLE) -> HANDLE;
@@ -459,6 +488,9 @@ extern "system" {
     pub fn SelectObject(hdc: HDC, object: HGDIOBJ) -> HGDIOBJ;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
     pub fn SetTextColor(hdc: HDC, color: COLORREF) -> COLORREF;
+    pub fn SetBkColor(hdc: HDC, color: COLORREF) -> COLORREF;
+    pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+    pub fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
     pub fn DrawTextW(hdc: HDC, text: PCWSTR, count: i32, rect: *mut RECT, format: u32) -> i32;
     pub fn GetTextExtentPoint32W(hdc: HDC, text: PCWSTR, count: i32, size: *mut SIZE) -> BOOL;
 }
@@ -581,6 +613,8 @@ extern "system" {
     pub fn CreateMutexW(attributes: *const c_void, initial_owner: BOOL, name: PCWSTR) -> HANDLE;
     pub fn GetLastError() -> u32;
     pub fn GetModuleHandleW(name: PCWSTR) -> HINSTANCE;
+    pub fn LoadLibraryW(name: PCWSTR) -> HINSTANCE;
+    pub fn GetProcAddress(module: HINSTANCE, name: PCSTR) -> FARPROC;
     pub fn GlobalAlloc(flags: u32, bytes: usize) -> HGLOBAL;
     pub fn GlobalLock(memory: HGLOBAL) -> *mut c_void;
     pub fn GlobalUnlock(memory: HGLOBAL) -> BOOL;

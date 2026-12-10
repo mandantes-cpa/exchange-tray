@@ -5,7 +5,7 @@ use crate::rates::{self, Snapshot};
 use crate::token;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +24,11 @@ const MAJORS: &[&str] = &[
 const CODE_TTL: u64 = 7 * 24 * 3600;
 const RETRY_START: Duration = Duration::from_secs(300);
 const RETRY_MAX: Duration = Duration::from_secs(1800);
+
+/// The ECB puts its reference file out once per working day, a little before
+/// 16:00 central European time. Asking again before then cannot make the number
+/// fresher, so this source is not put on the Wise timer at all.
+const ECB_PUBLICATION_SECS: u64 = 16 * 3600 + 5 * 60;
 
 pub fn provider_name(cfg: &Config) -> &'static str {
     if is_wise(cfg) {
@@ -71,6 +76,9 @@ pub struct Shared {
     pub version: AtomicU64,
     /// Current settings, so the worker fetches the pair the user is looking at.
     pub cfg: Mutex<Config>,
+    /// Set while the session is locked: the number is on screen for nobody, so a
+    /// timer that fires then would wake the network for nothing.
+    pub locked: AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -157,23 +165,29 @@ impl Shared {
             inner: Mutex::new(inner),
             version: AtomicU64::new(0),
             cfg: Mutex::new(cfg),
+            locked: AtomicBool::new(false),
         }
     }
 
     /// The menu's currency list: a short head of the pair in use and the majors,
-    /// then the complete list — Wise's own, or every currency of the last ECB
+    /// then the rest — Wise's own, or every currency of the last ECB
     /// publication. The second value is where the head ends, so the menu can
-    /// draw a separator there. Everything works offline from the caches.
+    /// keep the rest behind one row. Everything works offline from the caches.
     pub fn codes(&self) -> (Vec<String>, usize) {
         let (wise, from, to) = {
             let guard = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
             (is_wise(&guard), guard.from.clone(), guard.to.clone())
         };
 
-        let mut head = vec![from, to];
-        for code in MAJORS {
-            if !head.iter().any(|existing| existing.as_str() == *code) {
-                head.push((*code).to_string());
+        // The pair may be the same code twice, so the head is built without
+        // duplicates: the pair in use, then the majors it does not hold.
+        let mut head: Vec<String> = Vec::with_capacity(2 + MAJORS.len());
+        for code in std::iter::once(from)
+            .chain(std::iter::once(to))
+            .chain(MAJORS.iter().map(|code| (*code).to_string()))
+        {
+            if !head.contains(&code) {
+                head.push(code);
             }
         }
         let head_len = head.len();
@@ -205,6 +219,10 @@ impl Shared {
             }
         }
 
+        // The head already offers these, and a menu is long enough without the
+        // same codes a second time.
+        rest.retain(|code| !head.iter().any(|kept| kept == code));
+
         head.extend(rest);
         (head, head_len)
     }
@@ -230,6 +248,20 @@ impl Shared {
             .map(|s| s.date.as_str())
             .unwrap_or("");
         rates::stale_reason(date, guard.fetched_at, rates::now_unix()).is_some()
+    }
+
+    /// Seconds since the rate on screen was fetched, or 0 when nothing has been
+    /// fetched yet: a number that was never read has no age to show.
+    pub fn age_secs(&self) -> u64 {
+        let fetched_at = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fetched_at;
+        if fetched_at == 0 {
+            return 0;
+        }
+        rates::now_unix().saturating_sub(fetched_at)
     }
 
     /// Whether Wise refused the token on the last fetch.
@@ -364,6 +396,18 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
         .spawn(move || {
             let mut backoff = RETRY_START;
             loop {
+                // A locked session shows the number to nobody, so the thread
+                // sleeps with no timer at all instead of waking the network.
+                // The unlock message asks for a fetch itself, so nothing is
+                // missed and the screen being off costs no wake-ups.
+                if shared.locked.load(Ordering::Relaxed) {
+                    match requests.recv() {
+                        Ok(Msg::Refresh) => backoff = RETRY_START,
+                        Err(_) => break,
+                    }
+                    continue;
+                }
+
                 fetch_once(&shared, &mut backoff);
 
                 let failing = shared
@@ -371,7 +415,11 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
                     .lock()
                     .map(|g| g.error.is_some())
                     .unwrap_or(false);
-                let wait = if failing { backoff } else { interval };
+                let wait = if failing {
+                    backoff
+                } else {
+                    next_wait(&shared, interval)
+                };
 
                 match requests.recv_timeout(wait) {
                     Ok(Msg::Refresh) => backoff = RETRY_START,
@@ -380,6 +428,89 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
                 }
             }
         });
+}
+
+/// How long to sleep before the next timed fetch.
+///
+/// Wise moves all day, so its pace is the setting. The ECB publishes once per
+/// working day, and its wait is worked out from the next publication.
+fn next_wait(shared: &Shared, base: Duration) -> Duration {
+    let cfg = shared.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if is_wise(&cfg) {
+        return base;
+    }
+    let fetched_at = shared
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .fetched_at;
+    ecb_wait(rates::now_unix(), fetched_at)
+}
+
+/// How long to wait before asking the ECB again, given what is on screen.
+fn ecb_wait(now: u64, fetched_at: u64) -> Duration {
+    let (due, next) = publications_around(now);
+    // The file for the last publication should be on screen and is not: ask
+    // again soon, since the feed is sometimes a few minutes late. The retry
+    // pace is the same one a failed fetch uses.
+    if fetched_at < due {
+        return RETRY_START;
+    }
+    Duration::from_secs(next.saturating_sub(now).max(60))
+}
+
+/// The ECB publication times around `now`: the last one due, and the next one.
+fn publications_around(now: u64) -> (u64, u64) {
+    let today = (now / 86_400) as i64;
+    let mut due = None;
+    let mut next = None;
+    for step in -4..=10 {
+        let day = today + step;
+        let weekday = weekday_of(day);
+        if weekday == 0 || weekday == 6 {
+            continue;
+        }
+        let start = (day * 86_400) as u64;
+        let at = start + ECB_PUBLICATION_SECS - cet_offset(start + ECB_PUBLICATION_SECS);
+        if at <= now {
+            due = Some(due.map_or(at, |kept: u64| kept.max(at)));
+        } else {
+            next = Some(next.map_or(at, |kept: u64| kept.min(at)));
+        }
+    }
+    (due.unwrap_or(now), next.unwrap_or(now + 86_400))
+}
+
+/// Seconds to add to UTC to get central European time. Summer time runs from the
+/// last Sunday of March at 01:00 UTC to the last Sunday of October at 01:00 UTC.
+fn cet_offset(unix: u64) -> u64 {
+    let year = rates::civil_from_days((unix / 86_400) as i64).0;
+    let start = last_sunday(year, 3) as u64 * 86_400 + 3600;
+    let end = last_sunday(year, 10) as u64 * 86_400 + 3600;
+    if unix >= start && unix < end {
+        7200
+    } else {
+        3600
+    }
+}
+
+/// Days since 1970-01-01 of the last Sunday of `month` in `year`.
+fn last_sunday(year: i32, month: u32) -> i64 {
+    let first_of_next = if month == 12 {
+        rates::days_from_civil(year + 1, 1, 1)
+    } else {
+        rates::days_from_civil(year, month + 1, 1)
+    };
+    let mut day = first_of_next - 1;
+    while weekday_of(day) != 0 {
+        day -= 1;
+    }
+    day
+}
+
+/// 0 is Sunday. 1970-01-01 was a Thursday.
+fn weekday_of(days: i64) -> u32 {
+    (days + 4).rem_euclid(7) as u32
 }
 
 fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
@@ -420,6 +551,14 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
             };
             save_cache(&cache);
             *backoff = RETRY_START;
+            // One line per request, so the log shows exactly what was asked of
+            // the network and when.
+            log::note(&format!(
+                "fetch {} for {}/{}: ok",
+                provider_name(&cfg),
+                cfg.from,
+                cfg.to
+            ));
             // The rate is fine, so this is a good moment to top up the currency
             // list; a failure there is logged rather than shown.
             if wise {
@@ -548,6 +687,47 @@ mod tests {
         shared.inner.lock().unwrap().fetched_at = now - 48 * 3600;
         assert!(shared.is_stale());
         assert!(shared.describe(&cfg).line.ends_with('·'));
+    }
+
+    #[test]
+    fn the_ecb_is_asked_once_per_working_day() {
+        // Monday 7 December 2026, noon UTC. The file for Monday comes at 15:05
+        // UTC, so there is nothing to do before then.
+        let monday = rates::days_from_civil(2026, 12, 7) as u64 * 86_400;
+        assert_eq!(
+            ecb_wait(monday + 12 * 3600, monday + 12 * 3600),
+            Duration::from_secs(3 * 3600 + 5 * 60)
+        );
+
+        // Ten minutes after it, and ten minutes before the next day's file.
+        assert_eq!(
+            ecb_wait(monday + 15 * 3600 + 600, monday + 15 * 3600 + 600),
+            Duration::from_secs(86_400 - 300)
+        );
+
+        // A publication that is due but not on screen is looked for soon.
+        assert_eq!(
+            ecb_wait(monday + 16 * 3600, monday),
+            Duration::from_secs(300)
+        );
+    }
+
+    #[test]
+    fn the_ecb_time_follows_central_european_summer_time() {
+        // Wednesday 8 July 2026, noon UTC: 16:05 CEST is 14:05 UTC.
+        let wednesday = rates::days_from_civil(2026, 7, 8) as u64 * 86_400;
+        assert_eq!(
+            ecb_wait(wednesday + 12 * 3600, wednesday + 12 * 3600),
+            Duration::from_secs(2 * 3600 + 5 * 60)
+        );
+    }
+
+    #[test]
+    fn a_number_that_was_never_fetched_has_no_age() {
+        let cfg = Config::default();
+        let shared = Shared::cold_start(cfg, None);
+        shared.inner.lock().unwrap().fetched_at = 0;
+        assert_eq!(shared.age_secs(), 0);
     }
 
     #[test]
