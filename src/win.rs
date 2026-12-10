@@ -28,6 +28,9 @@ const TIMER_MS: u32 = 2000;
 /// more often than the rate; the call is local and cheaper than a redraw.
 const TIMER_STATE: usize = 2;
 const TIMER_STATE_MS: u32 = 500;
+/// Opening the menu is looking at the number, so a value older than this is
+/// replaced right away instead of at the next tick.
+const MENU_REFRESH_AFTER: u64 = 120;
 
 const ID_REFRESH: usize = 100;
 const ID_SWAP: usize = 101;
@@ -213,6 +216,10 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
     let dark = !system_is_light();
     set_menu_theme(dark);
 
+    // Lock and unlock are announced to this window, so the fetch timer can stay
+    // quiet while nobody can read the number.
+    watch_session(host);
+
     // One DC for the life of the app: it measures every line the readout shows.
     let measure_dc = CreateCompatibleDC(no_hdc());
 
@@ -334,6 +341,27 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             set_menu_theme(a.dark);
             a.geo = None;
             relayout(a);
+            0
+        }
+        WM_POWERBROADCAST => {
+            // Back from sleep: the number on screen dates from before the sleep.
+            if w as u32 == PBT_APMRESUMEAUTOMATIC || w as u32 == PBT_APMRESUMESUSPEND {
+                let _ = (*p).tx.send(Msg::Refresh);
+            }
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            let a = &mut *p;
+            match w {
+                WTS_SESSION_LOCK => a.shared.locked.store(true, Ordering::Relaxed),
+                WTS_SESSION_UNLOCK => {
+                    a.shared.locked.store(false, Ordering::Relaxed);
+                    // The unlock is also when the user looks again, and the
+                    // timer was quiet while the screen was locked.
+                    let _ = a.tx.send(Msg::Refresh);
+                }
+                _ => {}
+            }
             0
         }
         WM_DESTROY => {
@@ -1679,6 +1707,30 @@ unsafe fn uxtheme() -> HINSTANCE {
     }
 }
 
+/// Ask the session to announce when it locks and unlocks.
+///
+/// wtsapi32 is not in the GNU import libraries this project links against, so
+/// the one call needed is looked up in the DLL, as for dwmapi. Without it the
+/// app simply keeps its timer, so a missing DLL costs freshness, not function.
+unsafe fn watch_session(hwnd: HWND) {
+    let name = widget::wide("wtsapi32.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"WTSRegisterSessionNotification\0".as_ptr());
+    if proc.is_null() {
+        return;
+    }
+    let call: unsafe extern "system" fn(HWND, u32) -> BOOL = std::mem::transmute(proc);
+    call(hwnd, NOTIFY_FOR_THIS_SESSION);
+}
+
 /// Give a window's title bar the dark caption.
 ///
 /// dwmapi is not in the GNU import libraries this project links against, so the
@@ -1765,15 +1817,38 @@ unsafe fn set_menu_theme(dark: bool) {
     }
 }
 
+/// "Refresh now", with how old the number is, so a slow timer is honest.
+fn refresh_label(age: u64) -> String {
+    if age == 0 {
+        return "Refresh now".to_string();
+    }
+    let text = if age < 90 {
+        "just now".to_string()
+    } else if age < 90 * 60 {
+        format!("{} min ago", (age + 30) / 60)
+    } else if age < 36 * 3600 {
+        format!("{} h ago", (age + 1800) / 3600)
+    } else {
+        format!("{} days ago", (age + 43_200) / 86_400)
+    };
+    format!("Refresh now ({text})")
+}
+
 unsafe fn open_menu(p: *mut App) {
     let cfg = (*p).cfg.clone();
     let host = (*p).host;
+    // The menu is where the user reads the number, so a stale value is replaced
+    // now rather than at the next tick.
+    let age = (*p).shared.age_secs();
+    if age > MENU_REFRESH_AFTER {
+        let _ = (*p).tx.send(Msg::Refresh);
+    }
     let menu = CreatePopupMenu();
     if is_null(menu) {
         return;
     }
 
-    let refresh = widget::wide("Refresh now");
+    let refresh = widget::wide(&refresh_label(age));
     AppendMenuW(menu, MF_STRING, ID_REFRESH, refresh.as_ptr());
     let swap = widget::wide(&format!("Swap to {}/{}", cfg.to, cfg.from));
     AppendMenuW(menu, MF_STRING, ID_SWAP, swap.as_ptr());
@@ -2108,7 +2183,16 @@ unsafe fn cleanup(p: *mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{arrow_at, class_is, ends_with_ignore_case};
+    use super::{arrow_at, class_is, ends_with_ignore_case, refresh_label};
+
+    #[test]
+    fn the_refresh_row_says_how_old_the_number_is() {
+        assert_eq!(refresh_label(0), "Refresh now");
+        assert_eq!(refresh_label(20), "Refresh now (just now)");
+        assert_eq!(refresh_label(300), "Refresh now (5 min ago)");
+        assert_eq!(refresh_label(3 * 3600 + 120), "Refresh now (3 h ago)");
+        assert_eq!(refresh_label(50 * 3600), "Refresh now (2 days ago)");
+    }
 
     fn utf16(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()

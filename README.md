@@ -67,7 +67,7 @@ There is no installation: it is a single `exchange-tray.exe`.
 
 | Menu item | What it does |
 | --- | --- |
-| **Refresh now** | Fetches the latest rate immediately instead of waiting. |
+| **Refresh now (5 min ago)** | Fetches the latest rate immediately. The brackets show how old the number on screen is. |
 | **Swap to PHP/USD** | Flips the two currencies around. |
 | **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
 | **Source: Wise / ECB** | Switches between Wise and the European Central Bank. |
@@ -79,6 +79,10 @@ There is no installation: it is a single `exchange-tray.exe`.
 
 **Hover over the readout** to see the rate, which source it came from, the date and time of the quote,
 when it was fetched, and any problem that needs your attention.
+
+**The app also fetches without waiting for the timer**: when the PC wakes from sleep, when you unlock
+the screen, and when you open the menu on a number that is more than two minutes old. While the screen
+is locked it does not fetch at all, because nobody can read the number then.
 
 **A dot after the number** (`PHP 64.09·`) means the rate is out of date — for example the source has
 not published a new one, or the app has not been able to fetch for a while.
@@ -131,7 +135,7 @@ contains comments explaining each line. The options are:
 | `show_pair` | `false` | Show `USD/PHP` in front of the number. |
 | `symbols` | `false` | Show currency signs instead of codes. |
 | `show_trend` | `true` | Show the up/down arrow. |
-| `refresh_minutes` | `60` | How often to fetch a new rate. |
+| `refresh_minutes` | `15` | How often to fetch the live Wise rate. The ECB publishes once a working day, so with that source the app asks about once a day, whatever this says. |
 | `source` | `wise` | `wise` for the live rate, `ecb` for the daily reference rate. |
 
 Changing something in the menu rewrites this file without its comments. If you edit the file by hand,

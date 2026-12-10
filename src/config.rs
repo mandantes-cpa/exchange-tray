@@ -35,7 +35,7 @@ impl Default for Config {
             show_pair: false,
             symbols: false,
             show_trend: true,
-            refresh_minutes: 60,
+            refresh_minutes: 15,
             source: "wise".to_string(),
         }
     }
@@ -66,8 +66,11 @@ symbols = false
 # up/down arrow when the rate moved since the previous reference date
 show_trend = true
 
-# how often to re-read the feed (minutes)
-refresh_minutes = 60
+# how often to re-read the live Wise rate (minutes). The ECB publishes once a
+# working day, so with that source the app asks about once a day whatever this
+# says. The app also fetches when the menu opens on an old value, when the PC
+# wakes, and when you unlock the screen.
+refresh_minutes = 15
 
 # rate source: "wise" = Wise live mid-market rate (recommended), "ecb" = ECB
 # daily reference rates. Wise needs no account: without a token the app reads
@@ -161,7 +164,7 @@ impl Config {
 
         self.decimals = self.decimals.min(8);
         if self.refresh_minutes == 0 {
-            self.refresh_minutes = 60;
+            self.refresh_minutes = 15;
         }
         self.source = self.source.trim().to_ascii_lowercase();
         if self.source != "wise" {

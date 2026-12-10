@@ -219,6 +219,14 @@ pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_POWERBROADCAST: u32 = 0x0218;
+/// A lock, unlock or other session change, from `WTSRegisterSessionNotification`.
+pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+pub const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+pub const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+pub const WTS_SESSION_LOCK: usize = 0x7;
+pub const WTS_SESSION_UNLOCK: usize = 0x8;
+pub const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_DPICHANGED: u32 = 0x02E0;
