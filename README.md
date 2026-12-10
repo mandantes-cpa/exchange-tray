@@ -32,6 +32,10 @@ current.
 
 ## Install
 
+> **A Windows warning on first run, with either option.** The app is not code-signed yet, so Windows
+> calls the publisher unknown and may show *Windows protected your PC*. Click **More info → Run
+> anyway**. This warning comes from the missing signature, not from anything the app does.
+
 ### Option 1: the installer (recommended)
 
 1. Open the [Releases page](https://github.com/mandantes-cpa/exchange-tray/releases).
@@ -43,10 +47,6 @@ current.
    time you sign in; you can turn that off from the menu.
 
 To remove it later, see [Uninstall](#uninstall).
-
-> **A Windows warning on first run.** The app is not code-signed yet, so Windows calls the publisher
-> unknown and may show *Windows protected your PC*. Click **More info → Run anyway**. This warning
-> comes from the missing signature, not from anything the app does.
 
 ### Option 2: the portable app
 
