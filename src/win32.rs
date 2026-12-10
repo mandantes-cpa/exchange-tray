@@ -232,6 +232,8 @@ pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const GW_CHILD: u32 = 5;
 pub const WM_SETICON: u32 = 0x0080;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_DEFAULTCOLOR: u32 = 0;
 pub const ICON_SMALL: usize = 0;
 pub const ICON_BIG: usize = 1;
 pub const SM_CXICON: i32 = 11;
@@ -405,15 +407,14 @@ extern "system" {
     pub fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
     pub fn RegisterWindowMessageW(name: PCWSTR) -> u32;
     pub fn LoadIconW(instance: HINSTANCE, name: PCWSTR) -> HICON;
-    pub fn CreateIconFromResourceEx(
-        bits: *const u8,
-        size: u32,
-        icon: BOOL,
-        version: u32,
+    pub fn LoadImageW(
+        instance: HINSTANCE,
+        name: PCWSTR,
+        kind: u32,
         width: i32,
         height: i32,
         flags: u32,
-    ) -> HICON;
+    ) -> HANDLE;
     pub fn DestroyIcon(icon: HICON) -> BOOL;
     pub fn LoadCursorW(instance: HINSTANCE, name: PCWSTR) -> HCURSOR;
     pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;

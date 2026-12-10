@@ -43,60 +43,21 @@ const ID_TOKEN_HELP: usize = 110;
 const ID_SYMBOLS: usize = 111;
 
 const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
-/// The app's own icon, as the installer ships it.
-const ICON_BYTES: &[u8] = include_bytes!("../installer/exchange-tray.ico");
 const TOKEN_URL: &str = "https://wise.com/settings/api-tokens";
 const ID_FROM_FIRST: usize = 1000;
 const ID_TO_FIRST: usize = 2000;
 
-fn le32(bytes: &[u8], at: usize) -> usize {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
-}
-
-/// One image out of the .ico, at the size asked for.
-///
-/// The file is embedded in the exe, so the app still ships as one file, and the
-/// image closest to the size Windows wants is the one made into an icon.
+/// The app's own icon, at the size asked for. It is a resource of the exe, so
+/// the file, the tray and the dialogs all show the same picture.
 unsafe fn app_icon(size: i32) -> HICON {
-    if ICON_BYTES.len() < 6 {
-        return no_hicon();
-    }
-    let count = u16::from_le_bytes([ICON_BYTES[4], ICON_BYTES[5]]) as usize;
-    let mut best: Option<(i32, usize, usize)> = None;
-    for index in 0..count {
-        let at = 6 + index * 16;
-        if at + 16 > ICON_BYTES.len() {
-            break;
-        }
-        let width = match ICON_BYTES[at] {
-            0 => 256,
-            other => other as i32,
-        };
-        let length = le32(ICON_BYTES, at + 8);
-        let offset = le32(ICON_BYTES, at + 12);
-        if offset + length > ICON_BYTES.len() {
-            continue;
-        }
-        let closer = match best {
-            None => true,
-            Some((current, _, _)) => (width - size).abs() < (current - size).abs(),
-        };
-        if closer {
-            best = Some((width, offset, length));
-        }
-    }
-    let Some((_, offset, length)) = best else {
-        return no_hicon();
-    };
-    CreateIconFromResourceEx(
-        ICON_BYTES.as_ptr().add(offset),
-        length as u32,
-        1,
-        0x0003_0000,
+    LoadImageW(
+        GetModuleHandleW(null()),
+        1usize as PCWSTR,
+        IMAGE_ICON,
         size,
         size,
-        0,
-    )
+        LR_DEFAULTCOLOR,
+    ) as HICON
 }
 
 fn about_text() -> String {
@@ -130,10 +91,6 @@ fn no_hmenu() -> HMENU {
 }
 
 fn no_hbrush() -> HBRUSH {
-    unsafe { std::mem::zeroed() }
-}
-
-fn no_hicon() -> HICON {
     unsafe { std::mem::zeroed() }
 }
 
