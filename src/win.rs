@@ -43,9 +43,61 @@ const ID_TOKEN_HELP: usize = 110;
 const ID_SYMBOLS: usize = 111;
 
 const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
+/// The app's own icon, as the installer ships it.
+const ICON_BYTES: &[u8] = include_bytes!("../installer/exchange-tray.ico");
 const TOKEN_URL: &str = "https://wise.com/settings/api-tokens";
 const ID_FROM_FIRST: usize = 1000;
 const ID_TO_FIRST: usize = 2000;
+
+fn le32(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+}
+
+/// One image out of the .ico, at the size asked for.
+///
+/// The file is embedded in the exe, so the app still ships as one file, and the
+/// image closest to the size Windows wants is the one made into an icon.
+unsafe fn app_icon(size: i32) -> HICON {
+    if ICON_BYTES.len() < 6 {
+        return no_hicon();
+    }
+    let count = u16::from_le_bytes([ICON_BYTES[4], ICON_BYTES[5]]) as usize;
+    let mut best: Option<(i32, usize, usize)> = None;
+    for index in 0..count {
+        let at = 6 + index * 16;
+        if at + 16 > ICON_BYTES.len() {
+            break;
+        }
+        let width = match ICON_BYTES[at] {
+            0 => 256,
+            other => other as i32,
+        };
+        let length = le32(ICON_BYTES, at + 8);
+        let offset = le32(ICON_BYTES, at + 12);
+        if offset + length > ICON_BYTES.len() {
+            continue;
+        }
+        let closer = match best {
+            None => true,
+            Some((current, _, _)) => (width - size).abs() < (current - size).abs(),
+        };
+        if closer {
+            best = Some((width, offset, length));
+        }
+    }
+    let Some((_, offset, length)) = best else {
+        return no_hicon();
+    };
+    CreateIconFromResourceEx(
+        ICON_BYTES.as_ptr().add(offset),
+        length as u32,
+        1,
+        0x0003_0000,
+        size,
+        size,
+        0,
+    )
+}
 
 fn about_text() -> String {
     format!(
@@ -74,6 +126,14 @@ fn no_hinstance() -> HINSTANCE {
 }
 
 fn no_hmenu() -> HMENU {
+    unsafe { std::mem::zeroed() }
+}
+
+fn no_hbrush() -> HBRUSH {
+    unsafe { std::mem::zeroed() }
+}
+
+fn no_hicon() -> HICON {
     unsafe { std::mem::zeroed() }
 }
 
@@ -128,6 +188,10 @@ struct App {
     hidden: bool,
     /// Currency list the open menu was built from, so its ids stay valid.
     menu_codes: Vec<String>,
+    /// The tray icon, made once from the embedded .ico.
+    icon: HICON,
+    /// What the shell shows when the pointer rests on the tray icon.
+    tray_tip: Vec<u16>,
     taskbar_msg: u32,
 }
 
@@ -220,6 +284,8 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
         tooltip_text: Vec::new(),
         hidden: false,
         menu_codes: Vec::new(),
+        icon: app_icon(GetSystemMetrics(SM_CXSMICON)),
+        tray_tip: Vec::new(),
         taskbar_msg: RegisterWindowMessageW(widget::wide("TaskbarCreated").as_ptr()),
         cfg,
         shared,
@@ -839,6 +905,16 @@ unsafe fn update_tooltip(a: &mut App) {
     );
 }
 
+/// What the shell shows when the pointer rests on the tray icon: the app, the
+/// readout, and where the rate came from.
+fn tray_tip_text(line: &[u16], provider: &str) -> Vec<u16> {
+    let readout = String::from_utf16_lossy(line);
+    widget::wide(&format!(
+        "Exchange Tray · {} · {provider}",
+        readout.trim_end_matches('\0')
+    ))
+}
+
 unsafe fn tray_update(a: &mut App) {
     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -846,11 +922,17 @@ unsafe fn tray_update(a: &mut App) {
     data.uID = TRAY_UID;
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = WM_APP_TRAY;
-    data.hIcon = LoadIconW(no_hinstance(), IDI_APPLICATION);
+    data.hIcon = if is_null(a.icon) {
+        LoadIconW(no_hinstance(), IDI_APPLICATION)
+    } else {
+        a.icon
+    };
 
+    // The shell cuts this text at 127 characters, so it is the readout and the
+    // app's name, not the whole tooltip.
     let limit = data.szTip.len() - 1;
     let tip: Vec<u16> = a
-        .tooltip_text
+        .tray_tip
         .iter()
         .copied()
         .filter(|c| *c != 0)
@@ -886,6 +968,11 @@ unsafe fn relayout(a: &mut App) {
         let display = a.shared.describe(&a.cfg);
         a.text = widget::wide(&display.line);
         a.rendered = Some((version, a.stale));
+        let tip = tray_tip_text(&a.text, provider_name(&a.cfg));
+        if tip != a.tray_tip {
+            a.tray_tip = tip;
+            tray_update(a);
+        }
         if display.tooltip != a.tray_sig {
             a.tray_sig = display.tooltip.clone();
             a.tooltip_text = widget::wide(&display.tooltip);
@@ -1166,6 +1253,8 @@ struct Prompt {
     save: HWND,
     cancel: HWND,
     font: HFONT,
+    /// The dark fill, or null when the dialog is light.
+    brush: HBRUSH,
     dpi: u32,
     text: Vec<u16>,
     answer: Option<String>,
@@ -1224,21 +1313,31 @@ unsafe fn layout_prompt(hwnd: HWND, state: &Prompt) {
     let label_y = scaled(12, dpi);
     let edit_y = label_y + text_height + gap;
     let edit_height = scaled(26, dpi);
-    let button_y = edit_y + edit_height + scaled(16, dpi);
+    let button_y = if is_null(state.edit) {
+        label_y + text_height + scaled(16, dpi)
+    } else {
+        edit_y + edit_height + scaled(16, dpi)
+    };
     let button_width = scaled(80, dpi);
     let button_height = scaled(28, dpi);
 
     place(state.label, margin, label_y, text_width, text_height);
-    place(state.edit, margin, edit_y, text_width, edit_height);
+    if !is_null(state.edit) {
+        place(state.edit, margin, edit_y, text_width, edit_height);
+    }
     let cancel_x = width - margin - button_width;
-    place(state.cancel, cancel_x, button_y, button_width, button_height);
-    place(
-        state.save,
-        cancel_x - gap - button_width,
-        button_y,
-        button_width,
-        button_height,
-    );
+    if is_null(state.cancel) {
+        place(state.save, cancel_x, button_y, button_width, button_height);
+    } else {
+        place(state.cancel, cancel_x, button_y, button_width, button_height);
+        place(
+            state.save,
+            cancel_x - gap - button_width,
+            button_y,
+            button_width,
+            button_height,
+        );
+    }
 
     // The caption and border belong to the window, not the client area: ask this
     // window how much it adds at this scale rather than guessing a frame size.
@@ -1266,7 +1365,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let id = w & 0xffff;
             if id == IDOK {
                 let state = PROMPT.load(Ordering::Relaxed);
-                if !state.is_null() {
+                if !state.is_null() && !is_null((*state).edit) {
                     let mut buffer = vec![0u16; 2048];
                     let length = SendMessageW(
                         (*state).edit,
@@ -1282,6 +1381,28 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 DestroyWindow(hwnd);
             }
             0
+        }
+        WM_ERASEBKGND => {
+            let state = PROMPT.load(Ordering::Relaxed);
+            if state.is_null() || is_null((*state).brush) {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            let mut rect: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(w as HDC, &rect, (*state).brush);
+            1
+        }
+        // The label and the field ask their parent for their colours; without
+        // these they stay black on the dark fill.
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
+            let state = PROMPT.load(Ordering::Relaxed);
+            if state.is_null() || is_null((*state).brush) {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            let dc = w as HDC;
+            SetTextColor(dc, rgb(240, 240, 240));
+            SetBkColor(dc, rgb(44, 44, 44));
+            (*state).brush as LRESULT
         }
         WM_DPICHANGED => {
             // Dragged onto a monitor at another scale: rebuild the font and the boxes
@@ -1315,9 +1436,16 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     }
 }
 
-/// One-field dialog for the Wise token. Returns the trimmed text (empty means
-/// "remove the token") or None when cancelled.
-unsafe fn ask_for_token(p: *mut App) -> Option<String> {
+/// What the token dialog says.
+const TOKEN_PROMPT: &str = "Paste your Wise personal API token (a long JWT) below.\n\n\
+     Get one free at wise.com -> Settings -> API tokens (2-step verification required).\n\
+     It is stored in Windows Credential Manager, not in config.toml;\n\
+     leave the box empty and press Save to remove it.";
+
+/// A small window with a title, some text and one button, and a field when
+/// `field` is set. Returns the trimmed text (empty means "remove the token") or
+/// None when cancelled.
+unsafe fn prompt(p: *mut App, title: &str, text: &str, field: bool) -> Option<String> {
     let class = widget::wide(PROMPT_CLASS);
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(prompt_proc);
@@ -1326,7 +1454,7 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
     wc.lpszClassName = class.as_ptr();
     RegisterClassW(&wc);
 
-    let title = widget::wide("Wise API token");
+    let title = widget::wide(title);
     // Placeholder size, hidden: layout_prompt measures the label and sets the real one.
     let hwnd = CreateWindowExW(
         0,
@@ -1346,6 +1474,16 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         return None;
     }
 
+    // The window carries the app's own icon, as the installer shows it.
+    let big = app_icon(GetSystemMetrics(SM_CXICON));
+    let small = app_icon(GetSystemMetrics(SM_CXSMICON));
+    if !is_null(big) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+    }
+    if !is_null(small) {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
+    }
+
     // Everything is sized from the dialog's own DPI and font, so 100 %, 125 %, 150 %
     // and any other scale get boxes measured for the text they hold.
     let dpi = match GetDpiForWindow(hwnd) {
@@ -1354,12 +1492,15 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
     };
     let font = make_font(dpi);
 
-    let label = widget::wide(
-        "Paste your Wise personal API token (a long JWT) below.\n\n\
-         Get one free at wise.com -> Settings -> API tokens (2-step verification required).\n\
-         It is stored in Windows Credential Manager, not in config.toml;\n\
-         leave the box empty and press Save to remove it.",
-    );
+    // A dark dialog paints its own fill and text; the system colours stay light.
+    let dark = !system_is_light();
+    let brush = if dark {
+        CreateSolidBrush(rgb(44, 44, 44))
+    } else {
+        no_hbrush()
+    };
+
+    let label = widget::wide(text);
     let static_class = widget::wide("STATIC");
     let edit_class = widget::wide("EDIT");
     let button_class = widget::wide("BUTTON");
@@ -1378,21 +1519,25 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         (*p).hinst,
         null(),
     );
-    let edit = CreateWindowExW(
-        WS_EX_CLIENTEDGE,
-        edit_class.as_ptr(),
-        null(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        no_hmenu(),
-        (*p).hinst,
-        null(),
-    );
-    let save = widget::wide("Save");
+    let edit = if field {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            edit_class.as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            no_hmenu(),
+            (*p).hinst,
+            null(),
+        )
+    } else {
+        no_hwnd()
+    };
+    let save = widget::wide(if field { "Save" } else { "OK" });
     let save_box = CreateWindowExW(
         0,
         button_class.as_ptr(),
@@ -1408,20 +1553,24 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         null(),
     );
     let cancel = widget::wide("Cancel");
-    let cancel_box = CreateWindowExW(
-        0,
-        button_class.as_ptr(),
-        cancel.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        IDCANCEL as HMENU,
-        (*p).hinst,
-        null(),
-    );
+    let cancel_box = if field {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            cancel.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            IDCANCEL as HMENU,
+            (*p).hinst,
+            null(),
+        )
+    } else {
+        no_hwnd()
+    };
 
     // The controls draw in the font their boxes were measured with; a system default
     // would stay at 96 dpi beside DPI-scaled text.
@@ -1437,6 +1586,7 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         save: save_box,
         cancel: cancel_box,
         font,
+        brush,
         dpi,
         text: label,
         answer: None,
@@ -1460,10 +1610,16 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
     }
 
     PROMPT.store(Box::into_raw(state), Ordering::Relaxed);
+    if !is_null(brush) {
+        darken_window(hwnd);
+        dark_caption(hwnd);
+    }
 
     ShowWindow(hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd);
-    SetFocus(edit);
+    if !is_null(edit) {
+        SetFocus(edit);
+    }
 
     let mut msg: MSG = std::mem::zeroed();
     while IsWindow(hwnd) != 0 && GetMessageW(&mut msg, no_hwnd(), 0, 0) > 0 {
@@ -1473,10 +1629,20 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         }
     }
 
+    if !is_null(big) {
+        DestroyIcon(big);
+    }
+    if !is_null(small) {
+        DestroyIcon(small);
+    }
+
     let raw = PROMPT.swap(std::ptr::null_mut(), Ordering::Relaxed);
     if raw.is_null() {
         if !is_null(font) {
             DeleteObject(font as HGDIOBJ);
+        }
+        if !is_null(brush) {
+            DeleteObject(brush as HGDIOBJ);
         }
         None
     } else {
@@ -1485,8 +1651,20 @@ unsafe fn ask_for_token(p: *mut App) -> Option<String> {
         if !is_null(state.font) {
             DeleteObject(state.font as HGDIOBJ);
         }
+        if !is_null(state.brush) {
+            DeleteObject(state.brush as HGDIOBJ);
+        }
         state.answer.clone()
     }
+}
+
+unsafe fn ask_for_token(p: *mut App) -> Option<String> {
+    prompt(p, "Wise API token", TOKEN_PROMPT, true)
+}
+
+/// A window with a title, some text and one button, in the app's own theme.
+unsafe fn notice(p: *mut App, title: &str, text: &str) {
+    let _ = prompt(p, title, text, false);
 }
 
 unsafe fn on_tray(p: *mut App, event: u32) {
@@ -1532,19 +1710,89 @@ unsafe fn add_code(parent: HMENU, code: &str, index: usize, current: &str, first
     AppendMenuW(parent, flags, first_id + index, label.as_ptr());
 }
 
+/// The uxtheme module, or null when the system has none. Every themed process
+/// has it loaded, so it is only opened when Windows has not.
+unsafe fn uxtheme() -> HINSTANCE {
+    let name = widget::wide("uxtheme.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    }
+}
+
+/// Give a window's title bar the dark caption.
+///
+/// dwmapi is not in the GNU import libraries this project links against, so the
+/// one call needed is looked up in the DLL.
+unsafe fn dark_caption(hwnd: HWND) {
+    let name = widget::wide("dwmapi.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr());
+    if proc.is_null() {
+        return;
+    }
+    let call: unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32 =
+        std::mem::transmute(proc);
+    let on: i32 = 1;
+    call(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &on as *const i32 as *const c_void,
+        4,
+    );
+}
+
+/// Put a window and its controls in Windows' dark theme.
+///
+/// There is no documented call for this either: the theme engine reads a
+/// per-window flag, set by an entry point exported by ordinal, and the class is
+/// then asked for its dark variant. Controls keep a theme of their own, so each
+/// one is done in turn.
+unsafe fn darken_window(hwnd: HWND) {
+    let lib = uxtheme();
+    if lib.is_null() {
+        return;
+    }
+    let allow: FARPROC = GetProcAddress(lib, 133usize as PCSTR);
+    let theme: FARPROC = GetProcAddress(lib, b"SetWindowTheme\0".as_ptr());
+    if allow.is_null() || theme.is_null() {
+        return;
+    }
+    darken_tree(hwnd, allow, theme);
+}
+
+unsafe fn darken_tree(hwnd: HWND, allow: FARPROC, theme: FARPROC) {
+    let flag: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(allow);
+    flag(hwnd, 1);
+    let dark = widget::wide("DarkMode_Explorer");
+    let set: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 = std::mem::transmute(theme);
+    set(hwnd, dark.as_ptr(), null());
+    let mut child = GetWindow(hwnd, GW_CHILD);
+    while !child.is_null() {
+        darken_tree(child, allow, theme);
+        child = GetWindow(child, GW_HWNDNEXT);
+    }
+}
+
 /// Tell the theme engine whether the app's menus are dark.
 ///
 /// A Win32 menu has no documented dark switch. These are the uxtheme entry
 /// points Windows itself uses, exported by ordinal only; if they are missing
 /// the menu stays exactly as Windows draws it.
 unsafe fn set_menu_theme(dark: bool) {
-    let name = widget::wide("uxtheme.dll");
-    let mut lib = GetModuleHandleW(name.as_ptr());
+    let lib = uxtheme();
     if lib.is_null() {
-        lib = LoadLibraryW(name.as_ptr());
-        if lib.is_null() {
-            return;
-        }
+        return;
     }
     let prefer: FARPROC = GetProcAddress(lib, 135usize as PCSTR);
     if !prefer.is_null() {
@@ -1742,9 +1990,11 @@ unsafe fn on_command(p: *mut App, id: usize) {
             };
             let a = &mut *p;
             if !token::save(&token) {
-                let text = widget::wide("Windows Credential Manager refused to store the token.");
-                let caption = widget::wide("Wise API token");
-                MessageBoxW(a.host, text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
+                notice(
+                    p,
+                    "Wise API token",
+                    "Windows Credential Manager refused to store the token.",
+                );
                 return;
             }
             // A token only means anything to the Wise source, and the menu says
@@ -1768,10 +2018,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
         }
         ID_AUTOSTART => set_autostart(!autostart_enabled()),
         ID_ABOUT => {
-            let host = (*p).host;
-            let text = widget::wide(&about_text());
-            let caption = widget::wide("Exchange Tray");
-            MessageBoxW(host, text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONINFORMATION);
+            notice(p, "About Exchange Tray", &about_text());
         }
         ID_EXIT => {
             let host = (*p).host;
