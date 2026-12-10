@@ -1822,14 +1822,14 @@ fn refresh_label(age: u64) -> String {
     if age == 0 {
         return "Refresh now".to_string();
     }
-    let text = if age < 90 {
+    let text = if age < 60 {
         "just now".to_string()
-    } else if age < 90 * 60 {
-        format!("{} min ago", (age + 30) / 60)
-    } else if age < 36 * 3600 {
-        format!("{} h ago", (age + 1800) / 3600)
+    } else if age < 3600 {
+        format!("{} min ago", age / 60)
+    } else if age < 86_400 {
+        format!("{} h ago", age / 3600)
     } else {
-        format!("{} days ago", (age + 43_200) / 86_400)
+        format!("{} days ago", age / 86_400)
     };
     format!("Refresh now ({text})")
 }

@@ -29,9 +29,6 @@ const RETRY_MAX: Duration = Duration::from_secs(1800);
 /// 16:00 central European time. Asking again before then cannot make the number
 /// fresher, so this source is not put on the Wise timer at all.
 const ECB_PUBLICATION_SECS: u64 = 16 * 3600 + 5 * 60;
-/// A publication that should be out and is not: look again soon, but not in a
-/// loop when the feed is late.
-const ECB_LATE_RETRY: Duration = Duration::from_secs(300);
 
 pub fn provider_name(cfg: &Config) -> &'static str {
     if is_wise(cfg) {
@@ -253,13 +250,17 @@ impl Shared {
         rates::stale_reason(date, guard.fetched_at, rates::now_unix()).is_some()
     }
 
-    /// Seconds since the rate on screen was fetched.
+    /// Seconds since the rate on screen was fetched, or 0 when nothing has been
+    /// fetched yet: a number that was never read has no age to show.
     pub fn age_secs(&self) -> u64 {
         let fetched_at = self
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .fetched_at;
+        if fetched_at == 0 {
+            return 0;
+        }
         rates::now_unix().saturating_sub(fetched_at)
     }
 
@@ -395,24 +396,26 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
         .spawn(move || {
             let mut backoff = RETRY_START;
             loop {
-                // A locked session shows the number to nobody, so the timer
-                // waits instead of waking the network. The unlock message asks
-                // for a fetch itself, so nothing is missed.
-                let locked = shared.locked.load(Ordering::Relaxed);
-                if !locked {
-                    fetch_once(&shared, &mut backoff);
+                // A locked session shows the number to nobody, so the thread
+                // sleeps with no timer at all instead of waking the network.
+                // The unlock message asks for a fetch itself, so nothing is
+                // missed and the screen being off costs no wake-ups.
+                if shared.locked.load(Ordering::Relaxed) {
+                    match requests.recv() {
+                        Ok(Msg::Refresh) => backoff = RETRY_START,
+                        Err(_) => break,
+                    }
+                    continue;
                 }
+
+                fetch_once(&shared, &mut backoff);
 
                 let failing = shared
                     .inner
                     .lock()
                     .map(|g| g.error.is_some())
                     .unwrap_or(false);
-                let wait = if locked {
-                    // Long enough to cost nothing, short enough to notice a lock
-                    // that was never announced.
-                    Duration::from_secs(60)
-                } else if failing {
+                let wait = if failing {
                     backoff
                 } else {
                     next_wait(&shared, interval)
@@ -431,7 +434,7 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
 ///
 /// Wise moves all day, so its pace is the setting. The ECB publishes once per
 /// working day, and its wait is worked out from the next publication.
-fn next_wait(shared: &Arc<Shared>, base: Duration) -> Duration {
+fn next_wait(shared: &Shared, base: Duration) -> Duration {
     let cfg = shared.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if is_wise(&cfg) {
         return base;
@@ -448,9 +451,10 @@ fn next_wait(shared: &Arc<Shared>, base: Duration) -> Duration {
 fn ecb_wait(now: u64, fetched_at: u64) -> Duration {
     let (due, next) = publications_around(now);
     // The file for the last publication should be on screen and is not: ask
-    // again soon, since the feed is sometimes a few minutes late.
+    // again soon, since the feed is sometimes a few minutes late. The retry
+    // pace is the same one a failed fetch uses.
     if fetched_at < due {
-        return ECB_LATE_RETRY;
+        return RETRY_START;
     }
     Duration::from_secs(next.saturating_sub(now).max(60))
 }
@@ -716,6 +720,14 @@ mod tests {
             ecb_wait(wednesday + 12 * 3600, wednesday + 12 * 3600),
             Duration::from_secs(2 * 3600 + 5 * 60)
         );
+    }
+
+    #[test]
+    fn a_number_that_was_never_fetched_has_no_age() {
+        let cfg = Config::default();
+        let shared = Shared::cold_start(cfg, None);
+        shared.inner.lock().unwrap().fetched_at = 0;
+        assert_eq!(shared.age_secs(), 0);
     }
 
     #[test]
