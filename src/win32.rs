@@ -32,6 +32,8 @@ pub type HGDIOBJ = *mut c_void;
 pub type HKEY = *mut c_void;
 pub type HGLOBAL = *mut c_void;
 pub type HANDLE = *mut c_void;
+pub type FARPROC = *mut c_void;
+pub type PCSTR = *const u8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -581,6 +583,8 @@ extern "system" {
     pub fn CreateMutexW(attributes: *const c_void, initial_owner: BOOL, name: PCWSTR) -> HANDLE;
     pub fn GetLastError() -> u32;
     pub fn GetModuleHandleW(name: PCWSTR) -> HINSTANCE;
+    pub fn LoadLibraryW(name: PCWSTR) -> HINSTANCE;
+    pub fn GetProcAddress(module: HINSTANCE, name: PCSTR) -> FARPROC;
     pub fn GlobalAlloc(flags: u32, bytes: usize) -> HGLOBAL;
     pub fn GlobalLock(memory: HGLOBAL) -> *mut c_void;
     pub fn GlobalUnlock(memory: HGLOBAL) -> BOOL;

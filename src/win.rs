@@ -188,6 +188,10 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
         return;
     }
 
+    // The menu follows the same light or dark as the readout.
+    let dark = !system_is_light();
+    set_menu_theme(dark);
+
     // One DC for the life of the app: it measures every line the readout shows.
     let measure_dc = CreateCompatibleDC(no_hdc());
 
@@ -195,7 +199,7 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, tx: mpsc::Sender<Msg>) {
         host,
         widget: no_hwnd(),
         hinst,
-        dark: !system_is_light(),
+        dark,
         dpi: 96,
         font: make_widget_font(96),
         measure_dc,
@@ -304,6 +308,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             // Light or dark is read here, not on every tick: this is the message
             // Windows broadcasts when the personalisation setting changes.
             a.dark = !system_is_light();
+            set_menu_theme(a.dark);
             a.geo = None;
             relayout(a);
             0
@@ -1491,6 +1496,70 @@ unsafe fn on_tray(p: *mut App, event: u32) {
     }
 }
 
+/// One From or To menu: the pair and the majors at the top, the rest of the
+/// list one level down, so neither a long Wise list nor a file edit is needed
+/// to change the pair.
+unsafe fn code_menu(codes: &[String], head: usize, current: &str, first_id: usize) -> HMENU {
+    let menu = CreatePopupMenu();
+    if is_null(menu) {
+        return menu;
+    }
+    for (index, code) in codes.iter().take(head).enumerate() {
+        add_code(menu, code, index, current, first_id);
+    }
+    if head < codes.len() {
+        let more = CreatePopupMenu();
+        if !is_null(more) {
+            for (index, code) in codes.iter().enumerate().skip(head) {
+                add_code(more, code, index, current, first_id);
+            }
+            let label = widget::wide("More currencies");
+            AppendMenuW(menu, MF_POPUP, more as usize, label.as_ptr());
+        }
+    }
+    menu
+}
+
+/// One currency row. The id follows the position in the whole list, so the
+/// second menu needs no table of its own.
+unsafe fn add_code(parent: HMENU, code: &str, index: usize, current: &str, first_id: usize) {
+    let label = widget::wide(code);
+    let flags = if current == code {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    AppendMenuW(parent, flags, first_id + index, label.as_ptr());
+}
+
+/// Tell the theme engine whether the app's menus are dark.
+///
+/// A Win32 menu has no documented dark switch. These are the uxtheme entry
+/// points Windows itself uses, exported by ordinal only; if they are missing
+/// the menu stays exactly as Windows draws it.
+unsafe fn set_menu_theme(dark: bool) {
+    let name = widget::wide("uxtheme.dll");
+    let mut lib = GetModuleHandleW(name.as_ptr());
+    if lib.is_null() {
+        lib = LoadLibraryW(name.as_ptr());
+        if lib.is_null() {
+            return;
+        }
+    }
+    let prefer: FARPROC = GetProcAddress(lib, 135usize as PCSTR);
+    if !prefer.is_null() {
+        let call: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(prefer);
+        // 2 is ForceDark and 3 ForceLight.
+        call(if dark { 2 } else { 3 });
+    }
+    // Menu themes are cached by handle, so the cache is dropped after the change.
+    let flush: FARPROC = GetProcAddress(lib, 136usize as PCSTR);
+    if !flush.is_null() {
+        let call: unsafe extern "system" fn() = std::mem::transmute(flush);
+        call();
+    }
+}
+
 unsafe fn open_menu(p: *mut App) {
     let cfg = (*p).cfg.clone();
     let host = (*p).host;
@@ -1505,40 +1574,16 @@ unsafe fn open_menu(p: *mut App) {
     AppendMenuW(menu, MF_STRING, ID_SWAP, swap.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    // The pair in use and the majors first, then the complete list, so neither
-    // a long Wise list nor a file edit is needed to change the pair.
+    // The pair in use and the majors first, then the rest one level down, so
+    // neither a long Wise list nor a file edit is needed to change the pair.
     let (codes, head) = (*p).shared.codes();
     (*p).menu_codes = codes.clone();
 
-    let froms = CreatePopupMenu();
-    for (index, code) in codes.iter().enumerate() {
-        if index == head && head < codes.len() {
-            AppendMenuW(froms, MF_SEPARATOR, 0, null());
-        }
-        let label = widget::wide(code);
-        let flags = if cfg.from == *code {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
-        };
-        AppendMenuW(froms, flags, ID_FROM_FIRST + index, label.as_ptr());
-    }
+    let froms = code_menu(&codes, head, &cfg.from, ID_FROM_FIRST);
     let from_label = widget::wide(&format!("From: {}", cfg.from));
     AppendMenuW(menu, MF_POPUP, froms as usize, from_label.as_ptr());
 
-    let tos = CreatePopupMenu();
-    for (index, code) in codes.iter().enumerate() {
-        if index == head && head < codes.len() {
-            AppendMenuW(tos, MF_SEPARATOR, 0, null());
-        }
-        let label = widget::wide(code);
-        let flags = if cfg.to == *code {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
-        };
-        AppendMenuW(tos, flags, ID_TO_FIRST + index, label.as_ptr());
-    }
+    let tos = code_menu(&codes, head, &cfg.to, ID_TO_FIRST);
     let to_label = widget::wide(&format!("To: {}", cfg.to));
     AppendMenuW(menu, MF_POPUP, tos as usize, to_label.as_ptr());
 

@@ -161,19 +161,24 @@ impl Shared {
     }
 
     /// The menu's currency list: a short head of the pair in use and the majors,
-    /// then the complete list — Wise's own, or every currency of the last ECB
+    /// then the rest — Wise's own, or every currency of the last ECB
     /// publication. The second value is where the head ends, so the menu can
-    /// draw a separator there. Everything works offline from the caches.
+    /// keep the rest behind one row. Everything works offline from the caches.
     pub fn codes(&self) -> (Vec<String>, usize) {
         let (wise, from, to) = {
             let guard = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
             (is_wise(&guard), guard.from.clone(), guard.to.clone())
         };
 
-        let mut head = vec![from, to];
-        for code in MAJORS {
-            if !head.iter().any(|existing| existing.as_str() == *code) {
-                head.push((*code).to_string());
+        // The pair may be the same code twice, so the head is built without
+        // duplicates: the pair in use, then the majors it does not hold.
+        let mut head: Vec<String> = Vec::with_capacity(2 + MAJORS.len());
+        for code in std::iter::once(from)
+            .chain(std::iter::once(to))
+            .chain(MAJORS.iter().map(|code| (*code).to_string()))
+        {
+            if !head.contains(&code) {
+                head.push(code);
             }
         }
         let head_len = head.len();
@@ -204,6 +209,10 @@ impl Shared {
                 rest.insert(0, euro);
             }
         }
+
+        // The head already offers these, and a menu is long enough without the
+        // same codes a second time.
+        rest.retain(|code| !head.iter().any(|kept| kept == code));
 
         head.extend(rest);
         (head, head_len)

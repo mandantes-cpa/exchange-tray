@@ -69,7 +69,7 @@ There is no installation: it is a single `exchange-tray.exe`.
 | --- | --- |
 | **Refresh now** | Fetches the latest rate immediately instead of waiting. |
 | **Swap to PHP/USD** | Flips the two currencies around. |
-| **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list. |
+| **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
 | **Source: Wise / ECB** | Switches between Wise and the European Central Bank. |
 | **Show currency signs** | `$/₱ 64.09` instead of `USD/PHP 64.09`. |
 | **Wise token...** | Adds or removes your optional Wise token (see below). |
