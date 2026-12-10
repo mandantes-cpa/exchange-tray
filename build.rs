@@ -1,15 +1,30 @@
 //! Puts the app's icon into the exe.
 //!
-//! The GNU toolchain this project builds with ships no resource compiler, so the
-//! resource object is written here instead: one COFF object with a `.rsrc`
+//! The GNU toolchain this project builds with ships no resource compiler, so
+//! the resource object is written here instead: one COFF object with a `.rsrc`
 //! section holding the same `.ico` the installer uses. The linker places the
 //! section and points the PE header at it, which is where Explorer reads the
 //! file's icon from.
+//!
+//! Two details matter. The section is named `.rsrc`, because that is the name
+//! GNU ld looks for when it has to merge resource sections. And every payload
+//! starts on an 8-byte boundary, because that merge misreads the tree when one
+//! does not, and Windows then refuses to start the exe ("the application has
+//! failed to start because its side-by-side configuration is incorrect").
 
 use std::fs;
 use std::path::PathBuf;
 
 const ICON: &str = "installer/exchange-tray.ico";
+const RT_ICON: u16 = 3;
+const RT_GROUP_ICON: u16 = 14;
+const LANG_EN_US: u16 = 0x0409;
+const SUBDIRECTORY: u32 = 0x8000_0000;
+const FILE_HEADER: usize = 20;
+const SECTION_HEADER: usize = 40;
+const RELOCATION: usize = 10;
+const SYMBOL: usize = 18;
+const SCN_DATA_READ: u32 = 0x4000_0040;
 
 /// One image in the `.ico`, as its directory entry describes it.
 struct Image {
@@ -57,103 +72,141 @@ fn put32(buffer: &mut [u8], at: usize, value: u32) {
     buffer[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-/// A resource directory with `count` numbered entries and no named ones.
-fn directory(buffer: &mut [u8], at: usize, count: u16) {
-    put16(buffer, at + 14, count);
+/// A directory table at `at`: a header, then one id and target per row.
+fn table(buffer: &mut [u8], at: usize, rows: &[(u32, u32)]) {
+    put16(buffer, at + 14, rows.len() as u16);
+    for (index, (id, target)) in rows.iter().enumerate() {
+        put32(buffer, at + 16 + index * 8, *id);
+        put32(buffer, at + 20 + index * 8, *target);
+    }
 }
 
-fn entry(buffer: &mut [u8], at: usize, id: u32, target: u32) {
-    put32(buffer, at, id);
-    put32(buffer, at + 4, target);
+/// The `RT_GROUP_ICON` body: which images make up the icon, in which order.
+fn icon_group(images: &[Image]) -> Vec<u8> {
+    let mut group = vec![0u8; 6 + images.len() * 14];
+    put16(&mut group, 2, 1);
+    put16(&mut group, 4, images.len() as u16);
+    for (index, image) in images.iter().enumerate() {
+        let at = 6 + index * 14;
+        group[at] = image.width;
+        group[at + 1] = image.height;
+        group[at + 2] = image.colors;
+        // A directory made by other tools can leave these at zero; the loader
+        // wants one plane of 32-bit colour.
+        put16(
+            &mut group,
+            at + 4,
+            if image.planes == 0 { 1 } else { image.planes },
+        );
+        put16(&mut group, at + 6, if image.bits == 0 { 32 } else { image.bits });
+        put32(&mut group, at + 8, image.size);
+        put16(&mut group, at + 12, index as u16 + 1);
+    }
+    group
 }
 
 fn resource_object(ico: &[u8]) -> Vec<u8> {
     let images = images(ico);
-    let count = images.len();
-
-    // The tree: a directory per level, then one data entry per image, then the
-    // images themselves. Every offset is from the start of the section.
-    let root = 0;
-    let icon_type = root + 16 + 2 * 8;
-    let icon_names = icon_type + 16 + count * 8;
-    let group_type = icon_names + count * (16 + 8);
-    let group_name = group_type + 16 + 8;
-    let entries = group_name + 16 + 8;
-
-    let mut blob = entries + (count + 1) * 16;
-    let mut image_at = Vec::with_capacity(count);
-    for image in &images {
-        image_at.push(blob);
-        blob += image.size as usize;
-        blob = (blob + 3) & !3;
-    }
-    let group_at = blob;
-    let group_size = 6 + count * 14;
-    let mut section = vec![0u8; group_at + group_size];
-
-    // Root: the icon type (3) and the icon group type (14), in that order.
-    directory(&mut section, root, 2);
-    entry(&mut section, root + 16, 3, icon_type as u32 | 0x8000_0000);
-    entry(&mut section, root + 24, 14, group_type as u32 | 0x8000_0000);
-
-    // One name per image, each with a single language.
-    directory(&mut section, icon_type, count as u16);
-    for index in 0..count {
-        let names = icon_names + index * 24;
-        entry(
-            &mut section,
-            icon_type + 16 + index * 8,
-            index as u32 + 1,
-            names as u32 | 0x8000_0000,
-        );
-        directory(&mut section, names, 1);
-        entry(&mut section, names + 16, 0, (entries + index * 16) as u32);
-    }
-
-    // The group, named 1, with a single language.
-    directory(&mut section, group_type, 1);
-    entry(&mut section, group_type + 16, 1, group_name as u32 | 0x8000_0000);
-    directory(&mut section, group_name, 1);
-    entry(&mut section, group_name + 16, 0, (entries + count * 16) as u32);
-
-    // The images, and a data entry for each. The address in a data entry is a
-    // section offset here; the relocation below turns it into an address.
+    let mut resources: Vec<(u16, u16, Vec<u8>)> = Vec::new();
     for (index, image) in images.iter().enumerate() {
-        let at = image_at[index];
         let from = image.offset as usize;
-        section[at..at + image.size as usize].copy_from_slice(&ico[from..from + image.size as usize]);
-        let data = entries + index * 16;
-        put32(&mut section, data, at as u32);
-        put32(&mut section, data + 4, image.size);
+        let to = from + image.size as usize;
+        resources.push((RT_ICON, index as u16 + 1, ico[from..to].to_vec()));
+    }
+    resources.push((RT_GROUP_ICON, 1, icon_group(&images)));
+    // The directory lists by type, then by name.
+    resources.sort_by_key(|(kind, name, _)| (*kind, *name));
+
+    let mut types: Vec<(u16, Vec<(u16, Vec<u8>)>)> = Vec::new();
+    for (kind, name, data) in resources {
+        if types.last().map(|t| t.0) != Some(kind) {
+            types.push((kind, Vec::new()));
+        }
+        types
+            .last_mut()
+            .expect("a type was just added")
+            .1
+            .push((name, data));
     }
 
-    // The group: which images make up the icon, and in what order.
-    put16(&mut section, group_at, 0);
-    put16(&mut section, group_at + 2, 1);
-    put16(&mut section, group_at + 4, count as u16);
-    for (index, image) in images.iter().enumerate() {
-        let at = group_at + 6 + index * 14;
-        section[at] = image.width;
-        section[at + 1] = image.height;
-        section[at + 2] = image.colors;
-        // A directory made by other tools can leave these at zero; the loader
-        // wants one plane of 32-bit colour.
-        put16(&mut section, at + 4, if image.planes == 0 { 1 } else { image.planes });
-        put16(&mut section, at + 6, if image.bits == 0 { 32 } else { image.bits });
-        put32(&mut section, at + 8, image.size);
-        put16(&mut section, at + 12, index as u16 + 1);
+    // Offsets from the start of the section: a table per level, then one
+    // 16-byte data entry per resource.
+    let mut at = 16 + 8 * types.len();
+    let mut type_at = Vec::with_capacity(types.len());
+    for (_, names) in &types {
+        type_at.push(at);
+        at += 16 + 8 * names.len();
     }
-    let data = entries + count * 16;
-    put32(&mut section, data, group_at as u32);
-    put32(&mut section, data + 4, group_size as u32);
+    let mut name_at: Vec<Vec<usize>> = Vec::new();
+    for (_, names) in &types {
+        let mut here = Vec::new();
+        for _ in names {
+            here.push(at);
+            at += 16 + 8; // one language
+        }
+        name_at.push(here);
+    }
+    let mut entry_at: Vec<Vec<usize>> = Vec::new();
+    for (_, names) in &types {
+        let mut here = Vec::new();
+        for _ in names {
+            here.push(at);
+            at += 16;
+        }
+        entry_at.push(here);
+    }
+    let mut section = vec![0u8; at];
 
-    // One relocation per data entry: the section's own address plus the offset.
-    let relocations = count + 1;
-    let raw_at = 20 + 40;
+    let root: Vec<(u32, u32)> = types
+        .iter()
+        .zip(&type_at)
+        .map(|((kind, _), offset)| (*kind as u32, *offset as u32 | SUBDIRECTORY))
+        .collect();
+    table(&mut section, 0, &root);
+    for (index, (_, names)) in types.iter().enumerate() {
+        let rows: Vec<(u32, u32)> = names
+            .iter()
+            .zip(&name_at[index])
+            .map(|((name, _), offset)| (*name as u32, *offset as u32 | SUBDIRECTORY))
+            .collect();
+        table(&mut section, type_at[index], &rows);
+    }
+
+    // Each resource: its language row, its data entry, then its payload. The
+    // payloads follow the tree, each starting on an 8-byte boundary.
+    let mut entries = Vec::new(); // (data entry offset, payload size)
+    let mut payload_at = Vec::new();
+    let mut payloads: Vec<u8> = Vec::new();
+    for (index, (_, names)) in types.iter().enumerate() {
+        for (name_index, (_, data)) in names.iter().enumerate() {
+            let names_at = name_at[index][name_index];
+            let entry = entry_at[index][name_index];
+            table(&mut section, names_at, &[(LANG_EN_US as u32, entry as u32)]);
+            entries.push((entry, data.len()));
+            payload_at.push(payloads.len() as u32);
+            payloads.extend_from_slice(data);
+            while payloads.len() % 8 != 0 {
+                payloads.push(0);
+            }
+        }
+    }
+
+    // A data entry holds a section offset here; the relocation written below
+    // adds the section's own address, which turns it into an RVA.
+    let payloads_at = section.len();
+    for (index, (entry, size)) in entries.iter().enumerate() {
+        put32(&mut section, *entry, payloads_at as u32 + payload_at[index]);
+        put32(&mut section, entry + 4, *size as u32);
+        put32(&mut section, entry + 8, 0); // no code page
+    }
+    section.extend_from_slice(&payloads);
+
+    let count = entries.len();
+    let raw_at = FILE_HEADER + SECTION_HEADER;
     let reloc_at = raw_at + section.len();
-    let symbols_at = reloc_at + relocations * 10;
+    let symbols_at = reloc_at + count * RELOCATION;
 
-    let mut object = Vec::with_capacity(symbols_at + 18 + 4);
+    let mut object = Vec::with_capacity(symbols_at + SYMBOL + 4);
     object.extend_from_slice(&0x8664u16.to_le_bytes()); // machine: x86-64
     object.extend_from_slice(&1u16.to_le_bytes()); // one section
     object.extend_from_slice(&0u32.to_le_bytes()); // no timestamp
@@ -169,15 +222,14 @@ fn resource_object(ico: &[u8]) -> Vec<u8> {
     object.extend_from_slice(&(raw_at as u32).to_le_bytes());
     object.extend_from_slice(&(reloc_at as u32).to_le_bytes());
     object.extend_from_slice(&0u32.to_le_bytes()); // no line numbers
-    object.extend_from_slice(&(relocations as u16).to_le_bytes());
+    object.extend_from_slice(&(count as u16).to_le_bytes());
     object.extend_from_slice(&0u16.to_le_bytes());
-    object.extend_from_slice(&0x4000_0040u32.to_le_bytes()); // data, readable
+    object.extend_from_slice(&SCN_DATA_READ.to_le_bytes());
 
     object.extend_from_slice(&section);
 
-    for index in 0..relocations {
-        let at = (entries + index * 16) as u32;
-        object.extend_from_slice(&at.to_le_bytes());
+    for (at, _) in &entries {
+        object.extend_from_slice(&(*at as u32).to_le_bytes());
         object.extend_from_slice(&0u32.to_le_bytes()); // the section symbol
         object.extend_from_slice(&3u16.to_le_bytes()); // a 32-bit address
     }
