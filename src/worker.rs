@@ -658,6 +658,11 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
                 cfg.from,
                 cfg.to
             ));
+            // A flat rate can hold for days, and the menu still needs its whole
+            // currency list; a list that is not due costs nothing.
+            if is_feed(&cfg) {
+                refresh_codes(shared);
+            }
         }
         Ok(Outcome::New(fresh)) => {
             let cache = {
@@ -689,8 +694,10 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
                 cfg.to
             ));
             // The rate is fine, so this is a good moment to top up the currency
-            // list; a failure there is logged rather than shown.
-            if wise {
+            // list; a failure there is logged rather than shown. The feed answers
+            // one pair only, so it reads the list from the same public source as
+            // Wise. The list is not a rate: the feed still decides the number.
+            if wise || is_feed(&cfg) {
                 refresh_codes(shared);
             }
         }
@@ -958,6 +965,15 @@ mod tests {
             ..Config::default()
         };
         let shared = Shared::cold_start(cfg.clone(), None);
+        // This machine's own cache is not this test's business: start with
+        // nothing asked and nothing on screen.
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.fetched_at = 0;
+            guard.snap = None;
+            guard.etag = None;
+            guard.tag_source = None;
+        }
         assert_eq!(shared.answer_age_secs(), 0, "nothing has been asked yet");
 
         let now = rates::now_unix();
