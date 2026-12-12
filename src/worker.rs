@@ -795,6 +795,7 @@ fn fetch_feed(shared: &Shared, cfg: &Config) -> Result<Outcome, Failure> {
     };
     let header = tag.as_ref().map(|etag| format!("If-None-Match: {etag}\r\n"));
 
+    let path = with_pair(&path, &source, &target);
     let answer = fetch::get_tagged(host, &path, header.as_deref())?;
     if answer.status == 304 {
         // Keep the tag we sent when the answer carries none: it is still valid.
@@ -841,6 +842,26 @@ fn feed_target(url: &str) -> Result<(&str, String), Failure> {
         return Err(Failure::Detail("feed address has no host".into()));
     }
     Ok((host, path))
+}
+
+/// Put the pair the app is watching into the address. The address names the feed;
+/// the pair is chosen in the menu and can change at any time, so it is written
+/// here rather than kept in the stored address. A `from` or `to` already in the
+/// address is replaced, so the two cannot disagree.
+fn with_pair(path: &str, source: &str, target: &str) -> String {
+    let (base, query) = match path.split_once('?') {
+        Some((base, query)) => (base, query),
+        None => (path, ""),
+    };
+    let mut url = format!("{base}?from={source}&to={target}");
+    for part in query.split('&').filter(|part| !part.is_empty()) {
+        let name = part.split('=').next().unwrap_or("");
+        if name != "from" && name != "to" {
+            url.push('&');
+            url.push_str(part);
+        }
+    }
+    url
 }
 
 #[cfg(test)]
@@ -892,6 +913,26 @@ mod tests {
         assert!(feed_target("").is_err());
         assert!(feed_target("https://").is_err());
         assert!(feed_target("https://?x/rate").is_err());
+    }
+
+    #[test]
+    fn the_pair_is_written_into_the_feed_address() {
+        // The address the user pastes names the feed; the pair comes from the menu.
+        assert_eq!(
+            with_pair("/v1/KEY/rate", "USD", "PHP"),
+            "/v1/KEY/rate?from=USD&to=PHP"
+        );
+        // A pair already in the address is replaced, not doubled.
+        assert_eq!(
+            with_pair("/v1/KEY/rate?from=EUR&to=GBP", "USD", "PHP"),
+            "/v1/KEY/rate?from=USD&to=PHP"
+        );
+        // Anything else the address carries is kept.
+        assert_eq!(
+            with_pair("/rate?style=json&from=EUR", "AUD", "NZD"),
+            "/rate?from=AUD&to=NZD&style=json"
+        );
+        assert_eq!(with_pair("/", "USD", "PHP"), "/?from=USD&to=PHP");
     }
 
     #[test]
