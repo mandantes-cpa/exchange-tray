@@ -24,6 +24,10 @@ const MAJORS: &[&str] = &[
 const CODE_TTL: u64 = 7 * 24 * 3600;
 const RETRY_START: Duration = Duration::from_secs(300);
 const RETRY_MAX: Duration = Duration::from_secs(1800);
+/// How long after its stamp a new Wise quote is on the feed.
+const WISE_AFTER_STAMP: u64 = 3;
+/// The shortest wait: never ask twice in a burst for one stamp.
+const WISE_MIN_WAIT: u64 = 5;
 
 /// The ECB puts its reference file out once per working day, a little before
 /// 16:00 central European time. Asking again before then cannot make the number
@@ -250,18 +254,20 @@ impl Shared {
         rates::stale_reason(date, guard.fetched_at, rates::now_unix()).is_some()
     }
 
-    /// Seconds since the rate on screen was fetched, or 0 when nothing has been
-    /// fetched yet: a number that was never read has no age to show.
+    /// Seconds since the quote on screen was made, or 0 when there is nothing to
+    /// show. The menu's timer counts from the quote's own stamp, the same moment
+    /// the tooltip names, so the two cannot disagree about how old the number is.
+    /// A source that gives only a date (the ECB) falls back to when the app asked.
     pub fn age_secs(&self) -> u64 {
-        let fetched_at = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fetched_at;
-        if fetched_at == 0 {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = rates::now_unix();
+        if let Some(stamp) = guard.snap.as_ref().and_then(rates::snap_unix) {
+            return now.saturating_sub(stamp);
+        }
+        if guard.fetched_at == 0 {
             return 0;
         }
-        rates::now_unix().saturating_sub(fetched_at)
+        now.saturating_sub(guard.fetched_at)
     }
 
     /// Whether Wise refused the token on the last fetch.
@@ -325,7 +331,6 @@ impl Shared {
             cfg.decimals,
             &date,
             time.as_deref(),
-            guard.fetched_at,
             stale,
             source_label(cfg),
         );
@@ -437,7 +442,11 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
 fn next_wait(shared: &Shared, base: Duration) -> Duration {
     let cfg = shared.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if is_wise(&cfg) {
-        return base;
+        let stamp = {
+            let guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.snap.as_ref().and_then(rates::snap_unix)
+        };
+        return wise_wait(rates::now_unix(), stamp, base);
     }
     let fetched_at = shared
         .inner
@@ -445,6 +454,26 @@ fn next_wait(shared: &Shared, base: Duration) -> Duration {
         .unwrap_or_else(|e| e.into_inner())
         .fetched_at;
     ecb_wait(rates::now_unix(), fetched_at)
+}
+
+/// When to ask Wise again, worked out from its own stamp.
+///
+/// Wise stamps one new quote per minute, a few seconds past the minute. A fixed
+/// timer drifts: it can land just before a stamp and then show the old number for
+/// another minute, after paying for a quote it already had. Timing the next ask
+/// from the stamp puts every ask just after a fresh quote, and keeps the pace the
+/// setting asks for.
+fn wise_wait(now: u64, stamp: Option<u64>, base: Duration) -> Duration {
+    let Some(stamp) = stamp else {
+        return base;
+    };
+    let due = stamp + base.as_secs() + WISE_AFTER_STAMP;
+    if due <= now {
+        // The feed stamped something older than the pace expects, so there is no
+        // slot to aim at. Keep the setting's pace instead of asking in a burst.
+        return base;
+    }
+    Duration::from_secs((due - now).max(WISE_MIN_WAIT))
 }
 
 /// How long to wait before asking the ECB again, given what is on screen.
@@ -514,6 +543,17 @@ fn weekday_of(days: i64) -> u32 {
 }
 
 fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
+    // What the UI draws right now. A fetch that brings the same quote again has
+    // changed nothing on screen, so it must not make the readout redraw: at one
+    // ask a minute, most asks change nothing.
+    let before = {
+        let guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.snap.clone(),
+            guard.error.clone(),
+            guard.token_rejected.clone(),
+        )
+    };
     let cfg = shared.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let wise = is_wise(&cfg);
     let outcome = if wise {
@@ -573,10 +613,16 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
         }
     }
 
-    shared.version.fetch_add(1, Ordering::Relaxed);
+    let changed = {
+        let guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.snap != before.0
+            || guard.error != before.1
+            || guard.token_rejected != before.2
+    };
+    if changed {
+        shared.version.fetch_add(1, Ordering::Relaxed);
+    }
 }
-
-/// Wise publishes the currencies it handles at an endpoint that needs no token,
 /// so the menu follows Wise instead of a list baked into the binary.
 fn refresh_codes(shared: &Arc<Shared>) {
     let due = {
@@ -642,6 +688,31 @@ fn public_wise(source: &str, target: &str) -> Result<Snapshot, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wise_ask_lands_just_after_the_next_stamp() {
+        let base = Duration::from_secs(60);
+        let stamp = 1_797_051_122;
+        // Asked three seconds after a stamp: one full pace, on the same seconds.
+        assert_eq!(
+            wise_wait(stamp + 3, Some(stamp), base),
+            Duration::from_secs(60)
+        );
+        // Asked just before the next stamp: a short catch-up, not a full pace.
+        assert_eq!(
+            wise_wait(stamp + 60, Some(stamp), base),
+            Duration::from_secs(WISE_MIN_WAIT)
+        );
+        // A stamp older than the pace is not chased in a burst.
+        assert_eq!(wise_wait(stamp + 600, Some(stamp), base), base);
+        // Nothing to aim at (the first ask, or the ECB): the setting's pace.
+        assert_eq!(wise_wait(stamp, None, base), base);
+        // A fifteen-minute pace still lands just after a stamp.
+        assert_eq!(
+            wise_wait(stamp + 3, Some(stamp), Duration::from_secs(900)),
+            Duration::from_secs(900)
+        );
+    }
 
     #[test]
     fn an_unreadable_config_is_told_at_the_front_of_the_tooltip() {
@@ -726,8 +797,34 @@ mod tests {
     fn a_number_that_was_never_fetched_has_no_age() {
         let cfg = Config::default();
         let shared = Shared::cold_start(cfg, None);
-        shared.inner.lock().unwrap().fetched_at = 0;
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.snap = None;
+            guard.fetched_at = 0;
+        }
         assert_eq!(shared.age_secs(), 0);
+    }
+
+    #[test]
+    fn the_age_is_the_quotes_age_not_the_time_the_app_asked() {
+        let cfg = Config::default();
+        let shared = Shared::cold_start(cfg, None);
+        let now = rates::now_unix();
+        let today = rates::civil_from_days((now / 86_400) as i64);
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.snap = Some(Snapshot {
+                date: format!("{:04}-{:02}-{:02}", today.0, today.1, today.2),
+                time: Some("00:00".to_string()),
+                rates: BTreeMap::new(),
+            });
+            guard.fetched_at = now;
+        }
+        let age = shared.age_secs();
+        assert!(
+            age.abs_diff(now % 86_400) <= 1,
+            "age {age} should count from the quote stamp, not from the ask"
+        );
     }
 
     #[test]

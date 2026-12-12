@@ -35,7 +35,7 @@ impl Default for Config {
             show_pair: true,
             symbols: false,
             show_trend: true,
-            refresh_minutes: 15,
+            refresh_minutes: 1,
             source: "wise".to_string(),
         }
     }
@@ -66,11 +66,12 @@ symbols = false
 # up/down arrow when the rate moved since the previous reference date
 show_trend = true
 
-# how often to re-read the live Wise rate (minutes). The ECB publishes once a
-# working day, so with that source the app asks about once a day whatever this
-# says. The app also fetches when the menu opens on an old value, when the PC
-# wakes, and when you unlock the screen.
-refresh_minutes = 15
+# how often to re-read the live Wise rate (minutes). 1 = once a minute, a few
+# seconds after Wise stamps its new quote. The ECB publishes once a working day,
+# so with that source the app asks about once a day whatever this says. The app
+# also fetches when the menu opens on an old value, when the PC wakes, and when
+# you unlock the screen.
+refresh_minutes = 1
 
 # rate source: "wise" = Wise live mid-market rate (recommended), "ecb" = ECB
 # daily reference rates. Wise needs no account: without a token the app reads
@@ -164,7 +165,7 @@ impl Config {
 
         self.decimals = self.decimals.min(8);
         if self.refresh_minutes == 0 {
-            self.refresh_minutes = 15;
+            self.refresh_minutes = 1;
         }
         self.source = self.source.trim().to_ascii_lowercase();
         if self.source != "wise" {
@@ -368,6 +369,7 @@ mod tests {
         assert_eq!(c.decimals, 2);
         assert_eq!(c.source, "wise");
         assert!(c.show_pair, "a fresh install shows which pair it is");
+        assert_eq!(c.refresh_minutes, 1, "Wise stamps one quote a minute");
     }
 
     #[test]

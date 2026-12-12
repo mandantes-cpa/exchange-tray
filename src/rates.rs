@@ -282,7 +282,10 @@ pub fn format_line(
     line
 }
 
-/// Tooltip text: the number, then where it came from and how old it is.
+/// Tooltip text: the number, then where it came from and the time of the quote.
+///
+/// The time to show is the quote's own stamp, not when the app asked for it: the
+/// user wants to know how current the number is, and the ask happens on a timer.
 #[allow(clippy::too_many_arguments)]
 pub fn format_tooltip(
     base: &str,
@@ -292,7 +295,6 @@ pub fn format_tooltip(
     decimals: usize,
     date: &str,
     time: Option<&str>,
-    fetched_at: u64,
     stale: Option<&str>,
     provider: &str,
 ) -> String {
@@ -316,13 +318,27 @@ pub fn format_tooltip(
             None => format!("as of {date}"),
         });
     }
-    if fetched_at > 0 {
-        parts.push(format!("fetched {}", fmt_utc(fetched_at)));
-    }
     if let Some(reason) = stale {
         parts.push(format!("STALE: {reason}"));
     }
     parts.join(" · ")
+}
+
+/// The quote's own moment, in seconds since the epoch, when the snapshot carries
+/// a clock time. The ECB publishes only a date, so it has none.
+pub fn snap_unix(snap: &Snapshot) -> Option<u64> {
+    let (y, m, d) = parse_date(&snap.date)?;
+    let clock = snap.time.as_deref()?;
+    let hh: u64 = clock.get(..2)?.parse().ok()?;
+    let mm: u64 = clock.get(3..5)?.parse().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    if days < 0 {
+        return None;
+    }
+    Some(days as u64 * 86_400 + hh * 3600 + mm * 60)
 }
 
 /// Parse a Wise rate response.
@@ -592,14 +608,35 @@ mod tests {
             4,
             "2026-12-01",
             None,
-            1_796_020_800,
             None,
             "ECB",
         );
         assert!(text.starts_with("EUR/USD 1.0907"));
         assert!(text.contains("ECB rate"));
         assert!(text.contains("as of 2026-12-01"));
-        assert!(text.contains("fetched 2026-11-30"));
+    }
+
+    #[test]
+    fn the_quote_stamp_is_a_moment_in_time() {
+        let snap = Snapshot {
+            date: "2026-12-03".to_string(),
+            time: Some("10:43".to_string()),
+            rates: BTreeMap::new(),
+        };
+        let stamp = snap_unix(&snap).expect("a Wise snapshot has a stamp");
+        assert_eq!(
+            stamp,
+            days_from_civil(2026, 12, 3) as u64 * 86_400 + 10 * 3600 + 43 * 60
+        );
+        assert_eq!(stamp % 60, 0);
+
+        // The ECB gives a date and no clock, so there is no moment to align to.
+        let daily = Snapshot {
+            date: "2026-12-03".to_string(),
+            time: None,
+            rates: BTreeMap::new(),
+        };
+        assert_eq!(snap_unix(&daily), None);
     }
 
     #[test]
@@ -630,7 +667,6 @@ mod tests {
             2,
             "2026-12-03",
             Some("10:43"),
-            1_796_300_000,
             None,
             "Wise mid-market",
         );

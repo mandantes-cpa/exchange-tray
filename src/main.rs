@@ -44,7 +44,7 @@ fn main() {
 
     let shared = Arc::new(worker::Shared::cold_start(cfg.clone(), notice));
     let (tx, rx) = mpsc::channel();
-    let interval = Duration::from_secs(cfg.refresh_minutes.clamp(5, 24 * 60) * 60);
+    let interval = Duration::from_secs(cfg.refresh_minutes.clamp(1, 24 * 60) * 60);
     worker::spawn(Arc::clone(&shared), rx, interval);
 
     unsafe {

@@ -77,8 +77,7 @@ There is no installation: it is a single `exchange-tray.exe`.
 | **Start with Windows** | Starts the app automatically when you sign in. |
 | **About** / **Exit** | Shows the version and sources, or closes the app. |
 
-**Hover over the readout** to see the rate, which source it came from, the date and time of the quote,
-when it was fetched, and any problem that needs your attention.
+**Hover over the readout** to see the rate, which source it came from, the date and time of the quote, and any problem that needs your attention.
 
 **The app also fetches without waiting for the timer**: when the PC wakes from sleep, when you unlock
 the screen, and when you open the menu on a number that is more than two minutes old. While the screen
@@ -135,7 +134,7 @@ contains comments explaining each line. The options are:
 | `show_pair` | `true` | Show `USD/PHP` in front of the number. |
 | `symbols` | `false` | Show currency signs instead of codes. |
 | `show_trend` | `true` | Show the up/down arrow. |
-| `refresh_minutes` | `15` | How often to fetch the live Wise rate. The ECB publishes once a working day, so with that source the app asks about once a day, whatever this says. |
+| `refresh_minutes` | `1` | How often to fetch the live Wise rate. Wise stamps a new quote every minute, so `1` asks just after each one. The ECB publishes once a working day, so with that source the app asks about once a day, whatever this says. |
 | `source` | `wise` | `wise` for the live rate, `ecb` for the daily reference rate. |
 
 Changing something in the menu rewrites this file without its comments. If you edit the file by hand,
