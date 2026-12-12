@@ -22,8 +22,13 @@ pub struct Config {
     #[serde(alias = "show_delta")]
     pub show_trend: bool,
     pub refresh_minutes: u64,
-    /// "ecb" (daily reference rates) or "wise" (live rates).
+    /// "ecb" (daily reference rates), "wise" (live rates) or "feed" (a rate
+    /// feed the user deployed, which says when the rate changed).
     pub source: String,
+    /// Where the feed source reads the rate: the full address, key included.
+    /// Empty until one is pasted, and only used by the "feed" source.
+    #[serde(default)]
+    pub feed_url: String,
 }
 
 impl Default for Config {
@@ -37,6 +42,7 @@ impl Default for Config {
             show_trend: true,
             refresh_minutes: 1,
             source: "wise".to_string(),
+            feed_url: String::new(),
         }
     }
 }
@@ -74,11 +80,16 @@ show_trend = true
 refresh_minutes = 1
 
 # rate source: "wise" = Wise live mid-market rate (recommended), "ecb" = ECB
-# daily reference rates. Wise needs no account: without a token the app reads
-# Wise's public rate feed. Add a free personal token from
-# wise.com/settings/api-tokens with the "Wise token..." menu item; it is kept in
-# Windows Credential Manager, never here.
+# daily reference rates, "feed" = your own rate feed (see feed_url below).
+# Wise needs no account: without a token the app reads Wise's public rate feed.
+# Add a free personal token from wise.com/settings/api-tokens with the
+# "Wise token..." menu item; it is kept in Windows Credential Manager, never here.
 source = "wise"
+
+# Only for source = "feed": the full address of your own rate feed, key included:
+# https://exchange-tray-feed.your-name.workers.dev/v1/YOUR_KEY/rate
+# The key is a secret. The menu sets this for you with "Rate feed address...".
+feed_url = ""
 "#
     )
 }
@@ -168,9 +179,11 @@ impl Config {
             self.refresh_minutes = 1;
         }
         self.source = self.source.trim().to_ascii_lowercase();
-        if self.source != "wise" {
+        if !matches!(self.source.as_str(), "wise" | "ecb" | "feed") {
             self.source = "ecb".to_string();
         }
+        // An address with a space or a newline in it is not an address.
+        self.feed_url = self.feed_url.trim().to_string();
 
         let notice = (!problems.is_empty()).then(|| format!("config.toml: {}", problems.join("; ")));
         (self, notice)
@@ -434,6 +447,28 @@ mod tests {
         .sanitised();
         assert_eq!(c.from, "USD");
         assert_eq!(notice, None, "a lower-case code is the same currency");
+    }
+
+    #[test]
+    fn the_feed_source_and_its_address_are_kept() {
+        let (c, notice) = Config {
+            source: "  Feed ".into(),
+            feed_url: "  https://example.com/v1/key/rate\n".into(),
+            ..Config::default()
+        }
+        .sanitised();
+        assert_eq!(c.source, "feed");
+        assert_eq!(c.feed_url, "https://example.com/v1/key/rate");
+        assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn the_starter_file_keeps_the_feed_options() {
+        let text = default_toml("USD", "PHP");
+        let c: Config = toml::from_str(&text).expect("starter file is valid TOML");
+        assert_eq!(c.source, "wise");
+        assert_eq!(c.feed_url, "", "no feed until one is pasted");
+        assert!(text.contains("feed_url"), "the file explains the feed source");
     }
 
     #[test]

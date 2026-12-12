@@ -16,8 +16,9 @@ current.
   unit of the first is worth in the second.
 - **See which way the rate moved.** The small arrow points up or down compared with the previous
   reference day.
-- **Choose where the number comes from.** Wise (live mid-market rate, no account needed) or the
-  European Central Bank (daily reference rates).
+- **Choose where the number comes from.** Wise (live mid-market rate, no account needed), the
+  European Central Bank (daily reference rates), or your own rate feed: a small Worker you deploy
+  once, free. With the feed, the app only changes its number when the feed says the rate changed.
 - **Show currency codes or symbols.** `PHP 64.09`, `USD/PHP 64.09`, or `$/₱ 64.09`.
 - **Copy the details.** One menu item copies the rate, source and update time to the clipboard.
 - **Keep your settings.** It remembers your pair and shows the last known rate at startup, so the
@@ -70,7 +71,8 @@ There is no installation: it is a single `exchange-tray.exe`.
 | **Refresh now (5 min ago)** | Fetches the latest rate immediately. The brackets show how old the number on screen is. |
 | **Swap to PHP/USD** | Flips the two currencies around. |
 | **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
-| **Source: Wise / ECB** | Switches between Wise and the European Central Bank. |
+| **Source: Wise / ECB / Feed** | Switches between Wise, the European Central Bank and your own rate feed. |
+| **Rate feed address...** | Sets the address of your rate feed and switches to it. |
 | **Show currency signs** | `$/₱ 64.09` instead of `USD/PHP 64.09`. |
 | **Wise token...** | Adds or removes your optional Wise token (see below). |
 | **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
@@ -116,6 +118,9 @@ menu shows **Wise token... (rejected)**, and hovering the readout tells you why.
   would get you. This project is not affiliated with Wise, and Wise's public feed may change or stop.
 - **European Central Bank** — daily reference rates, published around 16:00 CET on working days. They
   are reference rates only; the ECB discourages using them for transactions.
+- **Feed** — your own Worker, which reads the Wise mid-market rate and tells the app when it
+  changed. While the rate holds still, the feed answers "not changed" and the app leaves the
+  number alone. Setup: [exchange-tray-feed](https://github.com/mandantes-cpa/exchange-tray-feed).
 
 ## Change the settings by hand (optional)
 
@@ -135,7 +140,8 @@ contains comments explaining each line. The options are:
 | `symbols` | `false` | Show currency signs instead of codes. |
 | `show_trend` | `true` | Show the up/down arrow. |
 | `refresh_minutes` | `1` | How often to fetch the live Wise rate. Wise stamps a new quote every minute, so `1` asks just after each one. The ECB publishes once a working day, so with that source the app asks about once a day, whatever this says. |
-| `source` | `wise` | `wise` for the live rate, `ecb` for the daily reference rate. |
+| `source` | `wise` | `wise` for the live rate, `ecb` for the daily reference rate, `feed` for your own rate feed. |
+| `feed_url` | (empty) | Only for `source = "feed"`: the full address of your Worker, key included. The menu sets it with **Rate feed address...**. |
 
 Changing something in the menu rewrites this file without its comments. If you edit the file by hand,
 the app picks it up the next time it starts.
@@ -175,8 +181,10 @@ Nothing else is installed either way — no services, no drivers, no scheduled t
 ## Privacy
 
 Exchange Tray talks only to Wise (`wise.com`, `api.wise.com`) and the European Central Bank
-(`www.ecb.europa.eu`). There is no telemetry, no crash reporting, no update check and no account. Your
-Wise token is stored encrypted by Windows and is only ever sent to Wise.
+(`www.ecb.europa.eu`). In feed mode it talks instead to the Worker address you pasted, and to
+nothing else. There is no telemetry, no crash reporting, no update check and no account. Your Wise
+token is stored encrypted by Windows and is only ever sent to Wise; the key in the feed address is
+only ever sent to that Worker.
 
 ## Limitations
 

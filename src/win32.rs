@@ -547,6 +547,8 @@ pub type HINTERNET = *mut c_void;
 pub const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
 pub const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 pub const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+/// Ask for one named header, such as `ETag`.
+pub const WINHTTP_QUERY_CUSTOM: u32 = 65_535;
 pub const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
 #[link(name = "winhttp")]

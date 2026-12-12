@@ -35,7 +35,9 @@ const WISE_MIN_WAIT: u64 = 5;
 const ECB_PUBLICATION_SECS: u64 = 16 * 3600 + 5 * 60;
 
 pub fn provider_name(cfg: &Config) -> &'static str {
-    if is_wise(cfg) {
+    if is_feed(cfg) {
+        "Feed"
+    } else if is_wise(cfg) {
         "Wise"
     } else {
         "ECB"
@@ -46,14 +48,26 @@ fn is_wise(cfg: &Config) -> bool {
     cfg.source.eq_ignore_ascii_case("wise")
 }
 
+/// The app's own feed: a Worker the user deployed, which answers `304` while the
+/// rate has not moved. The feed decides when the number on screen changes.
+fn is_feed(cfg: &Config) -> bool {
+    cfg.source.eq_ignore_ascii_case("feed")
+}
+
 /// What the number actually is, for the tooltip.
 fn source_label(cfg: &Config) -> &'static str {
-    if is_wise(cfg) {
+    if is_feed(cfg) {
+        "your feed"
+    } else if is_wise(cfg) {
         "Wise mid-market"
     } else {
         "ECB"
     }
 }
+
+/// The source name stored with a tag. Only a tag from the same source is worth
+/// sending back: another source would not know what it means.
+const FEED_TAG_SOURCE: &str = "feed";
 
 pub enum Msg {
     Refresh,
@@ -72,6 +86,10 @@ pub struct Inner {
     /// Something to tell the user that no fetch will fix, e.g. an unreadable
     /// config.toml.
     pub notice: Option<String>,
+    /// The tag the feed gave for the quote on screen, and the source it came
+    /// from. Sent back on the next ask, so a flat rate costs one `304`.
+    pub etag: Option<String>,
+    pub tag_source: Option<String>,
 }
 
 pub struct Shared {
@@ -96,6 +114,8 @@ pub struct Display {
 struct Fresh {
     snap: Snapshot,
     token_rejected: Option<String>,
+    etag: Option<String>,
+    tag_source: Option<String>,
 }
 
 impl Fresh {
@@ -103,8 +123,17 @@ impl Fresh {
         Fresh {
             snap,
             token_rejected: None,
+            etag: None,
+            tag_source: None,
         }
     }
+}
+
+/// What one ask came to. "Not changed" is not a new quote: the answer says the
+/// number is the one on screen, so nothing is redrawn.
+enum Outcome {
+    Same { etag: Option<String> },
+    New(Fresh),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,6 +145,10 @@ struct CacheFile {
     fetched_at: u64,
     prev_date: Option<String>,
     prev_rates: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    tag_source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,6 +177,8 @@ impl Shared {
             codes: Vec::new(),
             codes_at: 0,
             notice,
+            etag: None,
+            tag_source: None,
         };
         if let Some(file) = load_codes() {
             inner.codes = file.codes;
@@ -164,6 +199,8 @@ impl Shared {
                     rates,
                 });
             inner.fetched_at = cache.fetched_at;
+            inner.etag = cache.etag;
+            inner.tag_source = cache.tag_source;
         }
         Shared {
             inner: Mutex::new(inner),
@@ -180,7 +217,11 @@ impl Shared {
     pub fn codes(&self) -> (Vec<String>, usize) {
         let (wise, from, to) = {
             let guard = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
-            (is_wise(&guard), guard.from.clone(), guard.to.clone())
+            (
+                is_wise(&guard) || is_feed(&guard),
+                guard.from.clone(),
+                guard.to.clone(),
+            )
         };
 
         // The pair may be the same code twice, so the head is built without
@@ -270,6 +311,17 @@ impl Shared {
         now.saturating_sub(guard.fetched_at)
     }
 
+    /// Seconds since the feed last answered, whether or not the number moved.
+    /// At one ask a minute a flat rate answers `304` for hours, so the menu shows
+    /// how long ago the feed spoke rather than how old the quote is.
+    pub fn answer_age_secs(&self) -> u64 {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.fetched_at == 0 {
+            return 0;
+        }
+        rates::now_unix().saturating_sub(guard.fetched_at)
+    }
+
     /// Whether Wise refused the token on the last fetch.
     pub fn token_rejected(&self) -> bool {
         self.inner
@@ -284,6 +336,9 @@ impl Shared {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.prev = None;
         guard.token_rejected = None;
+        // A tag belongs to the address and the source that gave it.
+        guard.etag = None;
+        guard.tag_source = None;
         self.version.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -379,6 +434,21 @@ fn save_cache(cache: &CacheFile) {
     }
 }
 
+/// The file the next start reads back: the quote, when the feed last
+/// confirmed it, and the tag that may save the next ask.
+fn cache_from(guard: &Inner) -> CacheFile {
+    CacheFile {
+        date: guard.snap.as_ref().map(|s| s.date.clone()).unwrap_or_default(),
+        time: guard.snap.as_ref().and_then(|s| s.time.clone()),
+        rates: guard.snap.as_ref().map(|s| s.rates.clone()).unwrap_or_default(),
+        fetched_at: guard.fetched_at,
+        prev_date: guard.prev.as_ref().map(|s| s.date.clone()),
+        prev_rates: guard.prev.as_ref().map(|s| s.rates.clone()),
+        etag: guard.etag.clone(),
+        tag_source: guard.tag_source.clone(),
+    }
+}
+
 fn load_codes() -> Option<CodesFile> {
     let text = std::fs::read_to_string(codes_path()).ok()?;
     let file: CodesFile = serde_json::from_str(&text).ok()?;
@@ -441,7 +511,8 @@ pub fn spawn(shared: Arc<Shared>, requests: mpsc::Receiver<Msg>, interval: Durat
 /// working day, and its wait is worked out from the next publication.
 fn next_wait(shared: &Shared, base: Duration) -> Duration {
     let cfg = shared.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if is_wise(&cfg) {
+    // The feed carries the same quote stamp, so the same pacing fits it.
+    if is_wise(&cfg) || is_feed(&cfg) {
         let stamp = {
             let guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.snap.as_ref().and_then(rates::snap_unix)
@@ -558,14 +629,37 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
     let wise = is_wise(&cfg);
     let outcome = if wise {
         fetch_wise(&cfg)
+    } else if is_feed(&cfg) {
+        fetch_feed(shared, &cfg)
     } else {
         fetch::get(ECB_HOST, ECB_PATH)
             .and_then(|body| rates::parse_ecb(&body).map_err(Failure::Detail))
-            .map(Fresh::plain)
+            .map(|snap| Outcome::New(Fresh::plain(snap)))
     };
 
     match outcome {
-        Ok(fresh) => {
+        Ok(Outcome::Same { etag }) => {
+            // The feed answered, and the number is the one already on screen. The
+            // ask counts as fresh, so the app is not marked stale, but nothing is
+            // redrawn: the feed decides when the line changes.
+            let cache = {
+                let mut guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.fetched_at = rates::now_unix();
+                guard.error = None;
+                guard.etag = etag;
+                guard.tag_source = Some(FEED_TAG_SOURCE.to_string());
+                cache_from(&guard)
+            };
+            save_cache(&cache);
+            *backoff = RETRY_START;
+            log::note(&format!(
+                "fetch {} for {}/{}: not changed",
+                provider_name(&cfg),
+                cfg.from,
+                cfg.to
+            ));
+        }
+        Ok(Outcome::New(fresh)) => {
             let cache = {
                 let mut guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let new_publication = guard
@@ -580,14 +674,9 @@ fn fetch_once(shared: &Arc<Shared>, backoff: &mut Duration) {
                 guard.fetched_at = rates::now_unix();
                 guard.error = None;
                 guard.token_rejected = fresh.token_rejected;
-                CacheFile {
-                    date: fresh.snap.date.clone(),
-                    time: fresh.snap.time.clone(),
-                    rates: fresh.snap.rates.clone(),
-                    fetched_at: guard.fetched_at,
-                    prev_date: guard.prev.as_ref().map(|s| s.date.clone()),
-                    prev_rates: guard.prev.as_ref().map(|s| s.rates.clone()),
-                }
+                guard.etag = fresh.etag;
+                guard.tag_source = fresh.tag_source;
+                cache_from(&guard)
             };
             save_cache(&cache);
             *backoff = RETRY_START;
@@ -652,18 +741,18 @@ fn refresh_codes(shared: &Arc<Shared>) {
 
 /// Wise's documented API needs a free personal token; without one the same live
 /// rate is read from Wise's public site feed, which needs no account at all.
-fn fetch_wise(cfg: &Config) -> Result<Fresh, Failure> {
+fn fetch_wise(cfg: &Config) -> Result<Outcome, Failure> {
     let source = cfg.from.trim().to_ascii_uppercase();
     let target = cfg.to.trim().to_ascii_uppercase();
     let Some(token) = token::current() else {
-        return public_wise(&source, &target).map(Fresh::plain);
+        return public_wise(&source, &target).map(|snap| Outcome::New(Fresh::plain(snap)));
     };
 
     let path = format!("/v1/rates?source={source}&target={target}");
     let header = format!("Authorization: Bearer {token}\r\n");
     let refused = match fetch::get_with(WISE_API_HOST, &path, Some(&header)) {
         Ok(body) => match rates::parse_wise(&body) {
-            Ok(snap) => return Ok(Fresh::plain(snap)),
+            Ok(snap) => return Ok(Outcome::New(Fresh::plain(snap))),
             Err(err) => Failure::Detail(err),
         },
         Err(err) => err,
@@ -671,9 +760,13 @@ fn fetch_wise(cfg: &Config) -> Result<Fresh, Failure> {
 
     // A refused token must not leave a blank widget, and only a refusal is worth
     // flagging: a transport error says nothing about the token itself.
-    public_wise(&source, &target).map(|snap| Fresh {
-        snap,
-        token_rejected: refused.is_auth_error().then(|| refused.to_string()),
+    public_wise(&source, &target).map(|snap| {
+        Outcome::New(Fresh {
+            snap,
+            token_rejected: refused.is_auth_error().then(|| refused.to_string()),
+            etag: None,
+            tag_source: None,
+        })
     })
 }
 
@@ -683,6 +776,71 @@ fn public_wise(source: &str, target: &str) -> Result<Snapshot, Failure> {
     );
     fetch::get(WISE_WEB_HOST, &path)
         .and_then(|body| rates::parse_wise(&body).map_err(Failure::Detail))
+}
+
+/// Read the app's own feed: the same Wise number, asked of the Worker the user
+/// deployed. It sends the tag from the last answer, so a rate that did not move
+/// costs a `304` and changes nothing on screen.
+fn fetch_feed(shared: &Shared, cfg: &Config) -> Result<Outcome, Failure> {
+    let (host, path) = feed_target(&cfg.feed_url)?;
+    let source = cfg.from.trim().to_ascii_uppercase();
+    let target = cfg.to.trim().to_ascii_uppercase();
+
+    let tag = {
+        let guard = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match (&guard.tag_source, &guard.etag) {
+            (Some(from), Some(etag)) if from == FEED_TAG_SOURCE => Some(etag.clone()),
+            _ => None,
+        }
+    };
+    let header = tag.as_ref().map(|etag| format!("If-None-Match: {etag}\r\n"));
+
+    let answer = fetch::get_tagged(host, &path, header.as_deref())?;
+    if answer.status == 304 {
+        // Keep the tag we sent when the answer carries none: it is still valid.
+        return Ok(Outcome::Same {
+            etag: answer.etag.or(tag),
+        });
+    }
+
+    let snap = rates::parse_wise(&answer.body).map_err(Failure::Detail)?;
+    // The feed is told which pair to answer. A different pair means this is not
+    // the address of the right feed, and its number would be the wrong one.
+    if rates::pair(&snap, &source, &target).is_none() {
+        return Err(Failure::Detail(format!(
+            "feed answered for another pair than {source}/{target}"
+        )));
+    }
+
+    Ok(Outcome::New(Fresh {
+        snap,
+        token_rejected: None,
+        etag: answer.etag,
+        tag_source: Some(FEED_TAG_SOURCE.to_string()),
+    }))
+}
+
+/// Split the feed address into the host to connect to and the path to ask for.
+/// Only `https` is accepted: the key travels in the path, so the connection has
+/// to be encrypted.
+fn feed_target(url: &str) -> Result<(&str, String), Failure> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(Failure::Detail("feed address is not set".into()));
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(Failure::Detail(
+            "feed address must start with https://".into(),
+        ));
+    };
+    let (host, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], rest[at..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    if host.is_empty() || host.contains(['?', '#']) {
+        return Err(Failure::Detail("feed address has no host".into()));
+    }
+    Ok((host, path))
 }
 
 #[cfg(test)]
@@ -712,6 +870,76 @@ mod tests {
             wise_wait(stamp + 3, Some(stamp), Duration::from_secs(900)),
             Duration::from_secs(900)
         );
+    }
+
+    #[test]
+    fn a_feed_address_is_split_into_host_and_path() {
+        let (host, path) = feed_target(
+            " https://exchange-tray-feed.lelxd-online.workers.dev/v1/KEY1234567890abcd/rate ",
+        )
+        .expect("a full address is usable");
+        assert_eq!(host, "exchange-tray-feed.lelxd-online.workers.dev");
+        assert_eq!(path, "/v1/KEY1234567890abcd/rate");
+
+        // A host with no path still asks something: the Worker's root.
+        assert_eq!(
+            feed_target("https://example.com").expect("host only").1,
+            "/"
+        );
+
+        // The key travels in the path, so plain http is refused.
+        assert!(feed_target("http://example.com/v1/key/rate").is_err());
+        assert!(feed_target("").is_err());
+        assert!(feed_target("https://").is_err());
+        assert!(feed_target("https://?x/rate").is_err());
+    }
+
+    #[test]
+    fn the_feeds_answer_parses_as_a_wise_quote() {
+        // Exactly what the Worker sends: seconds, no milliseconds. The app reads
+        // the seconds of this stamp, so a millisecond tail would shift the time.
+        let body = r#"{"source":"USD","target":"PHP","rate":64.0825,"time":"2026-12-12T07:53:02Z"}"#;
+        let snap = rates::parse_wise(body).expect("the feed speaks Wise's shape");
+        assert_eq!(snap.date, "2026-12-12");
+        assert_eq!(snap.time.as_deref(), Some("07:53"));
+        assert_eq!(
+            rates::snap_unix(&snap),
+            Some(rates::days_from_civil(2026, 12, 12) as u64 * 86_400 + 7 * 3600 + 53 * 60)
+        );
+        let (value, _) = rates::pair(&snap, "USD", "PHP").expect("the pair is in it");
+        assert!((value - 64.0825).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_menu_counts_from_the_feeds_last_answer() {
+        let cfg = Config {
+            source: "feed".to_string(),
+            ..Config::default()
+        };
+        let shared = Shared::cold_start(cfg.clone(), None);
+        assert_eq!(shared.answer_age_secs(), 0, "nothing has been asked yet");
+
+        let now = rates::now_unix();
+        let today = rates::civil_from_days((now / 86_400) as i64);
+        let mut rates = BTreeMap::new();
+        rates.insert("USD".to_string(), 1.0);
+        rates.insert("PHP".to_string(), 64.0);
+        {
+            let mut guard = shared.inner.lock().unwrap();
+            guard.fetched_at = now - 90;
+            // A quote from hours ago that the feed keeps confirming: the number is
+            // current even though its stamp looks old.
+            guard.snap = Some(Snapshot {
+                date: format!("{:04}-{:02}-{:02}", today.0, today.1, today.2),
+                time: Some("02:00".to_string()),
+                rates,
+            });
+        }
+        assert_eq!(shared.answer_age_secs(), 90);
+        assert!(shared.age_secs() > 3_600, "the quote's own stamp is older");
+        assert!(!shared.is_stale(), "an answered feed is current");
+        // The feed's name is what the menu and the tooltip show.
+        assert_eq!(provider_name(&cfg), "Feed");
     }
 
     #[test]

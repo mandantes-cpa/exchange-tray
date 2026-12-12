@@ -122,6 +122,16 @@ unsafe fn open_connect(session: HINTERNET, host: &str) -> Option<HINTERNET> {
     (!connect.is_null()).then_some(connect)
 }
 
+/// One answer, with the parts a caller may act on. A `304` is the server telling
+/// us that nothing moved: an answer, not a failure.
+pub struct Answer {
+    pub status: u32,
+    pub body: String,
+    /// The server's tag for this body, when it sends one. Sent back on the next
+    /// ask, it turns a repeat answer into a `304`.
+    pub etag: Option<String>,
+}
+
 /// Fetch `https://{host}{path}` and return the body.
 pub fn get(host: &str, path: &str) -> Result<String, Failure> {
     get_with(host, path, None)
@@ -130,12 +140,17 @@ pub fn get(host: &str, path: &str) -> Result<String, Failure> {
 /// Same, with optional raw headers (CRLF separated) for APIs that want an
 /// `Authorization` line.
 pub fn get_with(host: &str, path: &str, headers: Option<&str>) -> Result<String, Failure> {
-    unsafe { get_once(host, path, headers) }
+    unsafe { run(host, path, headers) }.map(|answer| answer.body)
 }
 
-unsafe fn get_once(host: &str, path: &str, headers: Option<&str>) -> Result<String, Failure> {
+/// Same, keeping the status and the tag, so a `304` reaches the caller intact.
+pub fn get_tagged(host: &str, path: &str, headers: Option<&str>) -> Result<Answer, Failure> {
+    unsafe { run(host, path, headers) }
+}
+
+unsafe fn run(host: &str, path: &str, headers: Option<&str>) -> Result<Answer, Failure> {
     match attempt(host, path, headers) {
-        Ok(body) => Ok(body),
+        Ok(answer) => Ok(answer),
         Err(failure) => {
             // A kept connection can die while the machine sleeps or the network
             // changes. One try on a fresh one costs a moment and hides that
@@ -151,7 +166,7 @@ unsafe fn get_once(host: &str, path: &str, headers: Option<&str>) -> Result<Stri
     }
 }
 
-unsafe fn attempt(host: &str, path: &str, headers: Option<&str>) -> Result<String, Failure> {
+unsafe fn attempt(host: &str, path: &str, headers: Option<&str>) -> Result<Answer, Failure> {
     let Some((_, connect)) = Net::for_host(host) else {
         return Err(detail("WinHttpConnect"));
     };
@@ -203,6 +218,15 @@ unsafe fn attempt(host: &str, path: &str, headers: Option<&str>) -> Result<Strin
         &mut status_len,
         std::ptr::null_mut(),
     );
+    // The feed says "nothing moved": that is the answer, and the body is empty
+    // by design. Reading it as an error would throw the answer away.
+    if status == 304 {
+        return Ok(Answer {
+            status,
+            body: String::new(),
+            etag: header(request, "ETag"),
+        });
+    }
     if status >= 400 {
         return Err(Failure::Status(status));
     }
@@ -234,7 +258,39 @@ unsafe fn attempt(host: &str, path: &str, headers: Option<&str>) -> Result<Strin
         }
     }
 
-    String::from_utf8(body).map_err(|e| Failure::Detail(format!("response was not UTF-8: {e}")))
+    let text = String::from_utf8(body)
+        .map_err(|e| Failure::Detail(format!("response was not UTF-8: {e}")))?;
+    Ok(Answer {
+        status,
+        body: text,
+        etag: header(request, "ETag"),
+    })
+}
+
+/// One response header as text, trimmed. `None` when the server sends none,
+/// which is not an error: a server without tags simply answers in full each time.
+unsafe fn header(request: HINTERNET, name: &str) -> Option<String> {
+    let name_w = wide(name);
+    let mut buffer = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    let ok = WinHttpQueryHeaders(
+        request,
+        WINHTTP_QUERY_CUSTOM,
+        name_w.as_ptr(),
+        buffer.as_mut_ptr() as *mut c_void,
+        &mut size,
+        std::ptr::null_mut(),
+    );
+    if ok == 0 {
+        return None;
+    }
+    let count = ((size as usize) / 2).min(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..count]);
+    // The length WinHTTP reports counts the terminator, so the NUL comes with it.
+    let text = text
+        .trim_matches(|c: char| c.is_whitespace() || c == '\0')
+        .to_string();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]

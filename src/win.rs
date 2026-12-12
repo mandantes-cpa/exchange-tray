@@ -44,6 +44,9 @@ const ID_SOURCE_WISE: usize = 108;
 const ID_TOKEN: usize = 109;
 const ID_TOKEN_HELP: usize = 110;
 const ID_SYMBOLS: usize = 111;
+/// The app's own rate feed, and where its address is typed in.
+const ID_SOURCE_FEED: usize = 112;
+const ID_FEED_URL: usize = 113;
 
 const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
 const TOKEN_URL: &str = "https://wise.com/settings/api-tokens";
@@ -72,6 +75,7 @@ Source Wise: the mid-market rate for the selected pair at the time shown in the 
 api.wise.com when a free personal token is set, otherwise Wise's public rate feed. Mid-market is \
 the rate before any fee, not what a transfer would fetch. The token is kept in Windows Credential \
 Manager (ExchangeTray/WiseToken), never in config.toml.\n\n\
+Source Feed: your own rate feed - a small Worker you deploy, which reads the Wise rate and answers \"not changed\" while it holds. Set its address with \"Rate feed address...\"; the key in that address is a secret, so keep it to yourself.\n\n\
 Config: %APPDATA%\\ExchangeTray\\config.toml\nLog: %LOCALAPPDATA%\\ExchangeTray\\exchange-tray.log",
         env!("CARGO_PKG_VERSION")
     )
@@ -1427,6 +1431,15 @@ const TOKEN_PROMPT: &str = "Paste your Wise personal API token (a long JWT) belo
      It is stored in Windows Credential Manager, not in config.toml;\n\
      leave the box empty and press Save to remove it.";
 
+/// What the feed address dialog says.
+const FEED_PROMPT: &str = concat!(
+    "Paste the full address of your rate feed, with the key in it.\n\n",
+    "It looks like\n",
+    "https://exchange-tray-feed.your-name.workers.dev/v1/YOUR_KEY/rate\n",
+    "and it starts with the address the Cloudflare dashboard showed you.\n\n",
+    "Leave the box empty to keep the address that is already set.",
+);
+
 /// A small window with a title, some text and one button, and a field when
 /// `field` is set. Returns the trimmed text (empty means "remove the token") or
 /// None when cancelled.
@@ -1838,8 +1851,14 @@ unsafe fn open_menu(p: *mut App) {
     let cfg = (*p).cfg.clone();
     let host = (*p).host;
     // The menu is where the user reads the number, so a stale value is replaced
-    // now rather than at the next tick.
-    let age = (*p).shared.age_secs();
+    // now rather than at the next tick. With the app's own feed the count comes
+    // from the feed's last answer: a flat rate answers "not changed" all day,
+    // and that is not an old number.
+    let age = if cfg.source == "feed" {
+        (*p).shared.answer_age_secs()
+    } else {
+        (*p).shared.age_secs()
+    };
     if age > MENU_REFRESH_AFTER {
         let _ = (*p).tx.send(Msg::Refresh);
     }
@@ -1882,6 +1901,16 @@ unsafe fn open_menu(p: *mut App) {
     };
     let wise = widget::wide("Wise mid-market rate (recommended)");
     AppendMenuW(sources, wise_flags, ID_SOURCE_WISE, wise.as_ptr());
+    AppendMenuW(sources, MF_SEPARATOR, 0, null());
+    let feed_flags = if cfg.source == "feed" {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let feed = widget::wide("Rate feed (your own Worker)");
+    AppendMenuW(sources, feed_flags, ID_SOURCE_FEED, feed.as_ptr());
+    let feed_url = widget::wide("Rate feed address...");
+    AppendMenuW(sources, MF_STRING, ID_FEED_URL, feed_url.as_ptr());
     let provider = provider_name(&cfg);
     let source_label = widget::wide(&format!("Source: {provider}"));
     AppendMenuW(menu, MF_POPUP, sources as usize, source_label.as_ptr());
@@ -2006,9 +2035,31 @@ unsafe fn on_command(p: *mut App, id: usize) {
                 SW_SHOWNORMAL,
             );
         }
-        ID_SOURCE_ECB | ID_SOURCE_WISE => {
+        ID_FEED_URL => {
+            let Some(url) = prompt(p, "Rate feed address", FEED_PROMPT, true) else {
+                return;
+            };
+            if url.is_empty() {
+                return;
+            }
             let a = &mut *p;
-            let wanted = if id == ID_SOURCE_WISE { "wise" } else { "ecb" };
+            a.cfg.feed_url = url;
+            // The address only means something to the feed source, and the
+            // menu shows which source is now in use.
+            a.cfg.source = "feed".to_string();
+            a.shared.forget_previous();
+            let _ = a.tx.send(Msg::Refresh);
+            settings_changed(a);
+        }
+        ID_SOURCE_ECB | ID_SOURCE_WISE | ID_SOURCE_FEED => {
+            let a = &mut *p;
+            let wanted = if id == ID_SOURCE_WISE {
+                "wise"
+            } else if id == ID_SOURCE_FEED {
+                "feed"
+            } else {
+                "ecb"
+            };
             if a.cfg.source != wanted {
                 a.cfg.source = wanted.to_string();
                 a.shared.forget_previous();
