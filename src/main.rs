@@ -13,14 +13,6 @@ mod win;
 
 use std::sync::Arc;
 
-/// Read back out of the built exe by installer/build.ps1, which refuses to
-/// package a binary that came from another version of Cargo.toml: a stale
-/// `target/release` copy is how the 0.2.0 window once shipped under a 0.1.0
-/// number. Kept in the binary even though nothing in the program reads it,
-/// because the packager is its only reader.
-#[used]
-static BUILD_STAMP: &[u8] = concat!("ExchangeTray-Version:", env!("CARGO_PKG_VERSION")).as_bytes();
-
 fn main() {
     // With `panic = "abort"` a bad state would otherwise leave no trace at all.
     let default_hook = std::panic::take_hook();

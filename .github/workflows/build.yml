@@ -15,8 +15,8 @@ jobs:
       # Empty unless the repository has these secrets; the signing step keys off them.
       CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
       CERT_PFX_PASSWORD: ${{ secrets.CERT_PFX_PASSWORD }}
-      # A substring of the certificate subject, e.g. mandantes-cpa: signing has to come from
-      # the publisher the release claims, not from any certificate that happens to verify.
+      # A substring of the certificate subject, e.g. mandantes-cpa: a signature has to come
+      # from the publisher a release claims, not from any certificate that happens to verify.
       SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
       # The gnu host this project links with cannot be named in rust-toolchain.toml, and
       # the runner's default toolchain is the MSVC host, so pin it here instead.
@@ -59,9 +59,9 @@ jobs:
       - name: Build
         run: cargo build --release
 
-      # The MSI phases below prove the package works; this proves the bare exe stays up
-      # on its own, inside the numbers the README quotes, and shuts down when asked.
-      - name: Run the portable exe
+      # A release is one exe, so this proves that exe stays up on its own, inside the
+      # numbers the README quotes, and shuts down when asked.
+      - name: Run the exe
         shell: pwsh
         run: |
           Add-Type -TypeDefinition @'
@@ -112,107 +112,54 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode) after WM_CLOSE." }
           'exited cleanly'
 
-      # build.ps1 installs WiX 5 into .tools and runs wix msi validate, so the
-      # package has to pass the Windows Installer ICE checks to get this far.
-      - name: Build and validate the installer
+      # The exe is the whole product, so it is signed before it is hashed: what a user
+      # downloads is exactly what was checked here.
+      - name: Sign the exe
+        if: env.CERT_PFX_BASE64 != ''
         shell: pwsh
         run: |
-          $buildArgs = @{ SkipBuild = $true }
-          if ($env:CERT_PFX_BASE64) {
-            $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
-            $buildArgs.PfxPath = $pfx
-            $buildArgs.PfxPassword = ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+          $password = ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force
+          $certificate = Get-PfxCertificate -FilePath $pfx -Password $password
+          if ($env:SIGNING_PUBLISHER -and $certificate.Subject -notlike "*$env:SIGNING_PUBLISHER*") {
+            throw "The certificate is '$($certificate.Subject)', which does not name $env:SIGNING_PUBLISHER."
           }
-          ./installer/build.ps1 @buildArgs
+          $exe = 'target/release/exchange-tray.exe'
+          Set-AuthenticodeSignature -FilePath $exe -Certificate $certificate `
+            -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+          # The check a user's Windows makes: Valid, timestamped, and from our publisher.
+          $check = Get-AuthenticodeSignature $exe
+          if ($check.Status -ne 'Valid') { throw "The signature is $($check.Status): $($check.StatusMessage)" }
+          if (-not $check.TimeStamperCertificate) {
+            throw 'The signature carries no timestamp; it would expire with the certificate.'
+          }
+          "signed with $($certificate.Subject)"
 
-      # With a certificate, the artifacts must come out Valid, timestamped and from the
-      # expected publisher -- the MSI included, since the exe is signed before packaging.
-      # Without one the same check reports "not signed", so the run says what a user will
-      # see instead of claiming a signature that is not there.
-      - name: Verify the signatures
+      - name: Checksums
         shell: pwsh
         run: |
-          $files = @('target/release/exchange-tray.exe') + @(Get-ChildItem 'target/dist/ExchangeTray-*-x64.msi' -File | ForEach-Object FullName)
-          $check = @{ Path = $files }
-          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
-          if (-not $env:CERT_PFX_BASE64) {
-            $check.AllowUnsigned = $true
-            Write-Host '::warning::No certificate in this repository: the artifacts are not code-signed and Windows will call the publisher unknown.'
-          }
-          ./installer/verify-signature.ps1 @check
+          New-Item -ItemType Directory -Force -Path target/dist | Out-Null
+          $exe = 'target/release/exchange-tray.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          # LF, not the CRLF Set-Content writes on Windows: a stray \r inside the file name
+          # makes `sha256sum -c` report a missing file on Linux and macOS.
+          [IO.File]::WriteAllText('target/dist/SHA256SUMS.txt', "$hash *exchange-tray.exe`n",
+            (New-Object System.Text.ASCIIEncoding))
 
       - uses: actions/upload-artifact@v4
         with:
           name: exchange-tray-x86_64-pc-windows-gnu
           path: |
             target/release/exchange-tray.exe
-            target/dist/ExchangeTray-*-x64.msi
             target/dist/SHA256SUMS.txt
           if-no-files-found: error
 
-  installer:
-    # The MSI from the windows job, used the way a person does: install, repair, a later
-    # version over it, then uninstall. The runner has no Explorer shell, so verify.ps1
-    # stops and starts the widget by process instead of by clicking.
-    needs: windows
-    runs-on: windows-latest
-
-    env:
-      CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
-      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      # Restores target/release/exchange-tray.exe and target/dist/*.msi, so the
-      # acceptance test runs against exactly what the build job produced.
-      - uses: actions/download-artifact@v4
-        with:
-          name: exchange-tray-x86_64-pc-windows-gnu
-          path: target
-
-      # The upgrade phase builds a later version with the same pinned WiX.
-      - name: Get WiX
-        shell: pwsh
-        run: ./installer/wix.ps1
-
-      - name: Install
-        shell: pwsh
-        run: ./installer/verify.ps1 -Phase install
-
-      # The MSI carries its own copy of the exe, and that installed file is what a user
-      # actually runs. A signature that only made it onto target/dist fails here.
-      - name: The installed exe carries the signature
-        shell: pwsh
-        run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Exchange Tray\exchange-tray.exe'
-          $check = @{ Path = @($exe) }
-          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
-          if (-not $env:CERT_PFX_BASE64) {
-            $check.AllowUnsigned = $true
-            Write-Host '::warning::The installed exe is not code-signed.'
-          }
-          ./installer/verify-signature.ps1 @check
-
-      - name: Repair
-        shell: pwsh
-        run: ./installer/verify.ps1 -Phase repair
-
-      - name: Upgrade
-        shell: pwsh
-        run: ./installer/verify.ps1 -Phase upgrade
-
-      - name: Uninstall
-        shell: pwsh
-        run: ./installer/verify.ps1 -Phase uninstall
-
   release:
-    # A v* tag publishes the files the two jobs above just built and accepted, so a
-    # release needs no hand-downloaded artifact. It waits for `installer` too: a package
-    # that fails install, repair, upgrade or uninstall should never become a release.
+    # A v* tag publishes the file the job above built and ran, so a release needs no
+    # hand-downloaded artifact.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, installer]
+    needs: windows
     runs-on: windows-latest
     permissions:
       contents: write
@@ -223,13 +170,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The same bytes the acceptance phases ran against, not a rebuild.
+      # The same bytes the run check used, not a rebuild.
       - uses: actions/download-artifact@v4
         with:
           name: exchange-tray-x86_64-pc-windows-gnu
           path: target
 
-      # A v0.2.0 tag on a tree that still says 0.1.0 would ship a mislabelled MSI.
+      # A v0.3.0 tag on a tree that still says 0.2.0 would ship a mislabelled binary.
       - name: Check the tag matches Cargo.toml
         shell: bash
         run: |
@@ -240,7 +187,7 @@ jobs:
           fi
 
       # Recorded for the notes below and for the post-upload check.
-      - name: Note whether the assets are signed
+      - name: Note whether the exe is signed
         shell: pwsh
         run: |
           $status = (Get-AuthenticodeSignature 'target/release/exchange-tray.exe').Status
@@ -251,33 +198,34 @@ jobs:
           "signature status of the exe: $status"
 
       # Set the repository variable SIGNING_REQUIRED to true once a certificate is in place:
-      # from then on an unsigned or untrusted artifact fails the release instead of shipping.
+      # from then on an unsigned or untrusted exe fails the release instead of shipping.
       - name: Require a signature before publishing
         if: vars.SIGNING_REQUIRED == 'true'
         shell: pwsh
         run: |
-          $files = @('target/release/exchange-tray.exe') + @(Get-ChildItem 'target/dist/ExchangeTray-*-x64.msi' -File | ForEach-Object FullName)
-          $check = @{ Path = $files }
-          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
-          ./installer/verify-signature.ps1 @check
+          $check = Get-AuthenticodeSignature 'target/release/exchange-tray.exe'
+          if ($check.Status -ne 'Valid') { throw "The exe is not correctly signed: $($check.Status)." }
+          if ($env:SIGNING_PUBLISHER -and $check.SignerCertificate.Subject -notlike "*$env:SIGNING_PUBLISHER*") {
+            throw "Signed by '$($check.SignerCertificate.Subject)', which does not name $env:SIGNING_PUBLISHER."
+          }
 
       - name: Create the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(target/release/exchange-tray.exe target/dist/ExchangeTray-*-x64.msi target/dist/SHA256SUMS.txt)
+          assets=(target/release/exchange-tray.exe target/dist/SHA256SUMS.txt)
           # Creating the release in the web UI also pushes the tag, so by the time this runs
           # there may already be one (draft or published): add the files to it instead of
           # failing on "release already exists".
           # A release says what it is: signed, or honestly unsigned with the check that
-          # still works (the published hashes).
+          # still works (the published hash).
           notes="Exchange Tray $GITHUB_REF_NAME"
           if [ "$SIGNED" = "true" ]; then
             notes="$notes"$'\n\n'"Code-signed: check with \`Get-AuthenticodeSignature\` that the status is Valid and the publisher is the one you expect."
           else
-            notes="$notes"$'\n\n'"**These binaries are not code-signed**, so Windows shows an unknown publisher on first run. If Windows warns, choose **More info → Run anyway**."
-            notes="$notes"$'\n\n'"\`SHA256SUMS.txt\` lists the SHA-256 of both files if you want to check what you downloaded. The README's Install section explains the warning and the steps."
+            notes="$notes"$'\n\n'"**This binary is not code-signed**, so Windows shows an unknown publisher on first run. If Windows warns, choose **More info → Run anyway**."
+            notes="$notes"$'\n\n'"\`SHA256SUMS.txt\` lists the SHA-256 of the file if you want to check what you downloaded. The README's Install section explains the warning and the steps."
           fi
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
@@ -291,7 +239,7 @@ jobs:
 
       # What CI signed and what GitHub serves are two claims; this checks the second, on
       # the bytes a user downloads.
-      - name: Verify the published assets
+      - name: Verify the published file
         if: env.SIGNED == 'true'
         shell: pwsh
         env:
@@ -299,9 +247,12 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'published'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          gh release download $env:GITHUB_REF_NAME --dir $dir --pattern '*.exe' --pattern '*.msi'
-          $files = @(Get-ChildItem $dir -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object FullName)
-          if (-not $files) { throw 'The release has no exe or MSI to check.' }
-          $check = @{ Path = $files }
-          if ($env:SIGNING_PUBLISHER) { $check.ExpectPublisher = $env:SIGNING_PUBLISHER }
-          ./installer/verify-signature.ps1 @check
+          gh release download $env:GITHUB_REF_NAME --dir $dir --pattern '*.exe'
+          $exe = Get-ChildItem $dir -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'The release has no exe to check.' }
+          $check = Get-AuthenticodeSignature $exe.FullName
+          if ($check.Status -ne 'Valid') { throw "The published exe is $($check.Status)." }
+          if ($env:SIGNING_PUBLISHER -and $check.SignerCertificate.Subject -notlike "*$env:SIGNING_PUBLISHER*") {
+            throw "The published exe is signed by '$($check.SignerCertificate.Subject)'."
+          }
+          'the published exe is signed and trusted'

@@ -50,19 +50,18 @@ keep-alive of one connection, a few bytes a minute.
 > calls the publisher unknown and may show *Windows protected your PC*. Click **More info → Run
 > anyway**. This warning comes from the missing signature, not from anything the app does.
 
-### Option 1: the installer (recommended)
+There is no installer: the app is one file, `exchange-tray.exe`.
 
 1. Open the [Releases page](https://github.com/mandantes-cpa/exchange-tray/releases).
-2. Download `ExchangeTray-<version>-x64.msi` — the newest release is at the top.
-3. Double-click the downloaded file and follow the prompts. It installs for your account only, so
-   Windows does not ask for an administrator password.
-4. Start **Exchange Tray** from the Start menu. The readout appears next to the clock, just left of
-   the notification area. **Start with Windows** is switched on for you.
+2. Download `exchange-tray.exe` — the newest release is at the top.
+3. Put it in a folder you plan to keep and double-click it. The readout appears next to the clock,
+   just left of the notification area.
+4. Right-click the tray icon and turn on **Start with Windows**, so it starts when you sign in.
+5. To be sure the file arrived whole, compare its SHA-256 with the one in `SHA256SUMS.txt` on the
+   same release page: `Get-FileHash exchange-tray.exe -Algorithm SHA256` in PowerShell.
 
-### Option 2: the portable app
-
-There is no installation: it is a single `exchange-tray.exe`. Put it in a folder you plan to keep,
-double-click it, and turn on **Start with Windows** from the menu.
+Windows keeps the file locked while the app runs, so choose **Exit** from the menu before you
+replace it with a newer download.
 
 ## Set it up
 
@@ -134,19 +133,13 @@ hand, the app picks it up the next time it starts.
 
 ## Uninstall
 
-**If you used the installer**
-
-1. Open **Settings → Apps → Installed apps**, find **Exchange Tray** and choose **Uninstall**.
-2. Your settings and the cached rate are left behind on purpose, so a reinstall keeps your pair. To
-   remove them too, delete the folders `%APPDATA%\ExchangeTray` and `%LOCALAPPDATA%\ExchangeTray`.
-3. Delete the Worker and its key if you no longer want the feed.
-
-**If you used the portable app**
-
 1. Open the menu and choose **Exit**.
-2. Turn off **Start with Windows** first, then delete `exchange-tray.exe` and the two folders above.
+2. Turn off **Start with Windows** first, then delete `exchange-tray.exe`.
+3. Your settings and the cached rate are left behind on purpose, so the next copy keeps your pair.
+   To remove them too, delete `%APPDATA%ExchangeTray` and `%LOCALAPPDATA%ExchangeTray`.
+4. Delete the Worker and its key if you no longer want the feed.
 
-Nothing else is installed either way — no services, no drivers, no scheduled tasks.
+Nothing else was installed — no services, no drivers, no scheduled tasks.
 
 ## If something looks wrong
 

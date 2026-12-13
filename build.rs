@@ -2,7 +2,7 @@
 //!
 //! The GNU toolchain this project builds with ships no resource compiler, so
 //! the resource object is written here instead: one COFF object with a `.rsrc`
-//! section holding the same `.ico` the installer uses. The linker places the
+//! section holding the app's `.ico`. The linker places the
 //! section and points the PE header at it, which is where Explorer reads the
 //! file's icon from.
 //!
@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-const ICON: &str = "installer/exchange-tray.ico";
+const ICON: &str = "assets/exchange-tray.ico";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const LANG_EN_US: u16 = 0x0409;

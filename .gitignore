@@ -1,5 +1,3 @@
 /target
 .freebuff/
 *.log
-# Per-project WiX install used by installer/build.ps1
-/.tools/

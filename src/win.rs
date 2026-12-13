@@ -1458,7 +1458,7 @@ unsafe fn prompt(p: *mut App, title: &str, text: &str, field: bool) -> Option<St
         return None;
     }
 
-    // The window carries the app's own icon, as the installer shows it.
+    // The window carries the app's own icon, the one the exe file shows.
     let big = app_icon(GetSystemMetrics(SM_CXICON));
     let small = app_icon(GetSystemMetrics(SM_CXSMICON));
     if !is_null(big) {
