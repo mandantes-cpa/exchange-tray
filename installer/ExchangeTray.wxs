@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Exchange Tray installer.
+
+  Per-user by design: everything lands under %LOCALAPPDATA%\Programs, so installing and
+  uninstalling never asks for elevation and never touches another account's files. The
+  uninstall entry appears in Settings > Apps for the user who installed it.
+
+  Build with installer/build.ps1 (see README); it supplies the version and the exe path.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <!-- ProductVersion and AppExe are supplied by installer/build.ps1, which knows the
+       version in Cargo.toml and the absolute path of the built exe. -->
+
+  <Package
+      Name="Exchange Tray"
+      Manufacturer="mandantes-cpa"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="7c4e9a12-5b3d-4f8a-9e21-3d6b8f0a5c71"
+      Scope="perUser"
+      Language="1033"
+      Codepage="65001"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <!-- No ALLUSERS property is authored on purpose: with ALLUSERS unset Windows Installer
+         always uses the per-user context, whoever runs the MSI, elevated or not. Setting
+         ALLUSERS=2 here would let an administrator account install the product per-machine
+         with its files still in one user's profile: the worst of both.
+         Note that Windows Installer still records the product under HKLM for its own
+         bookkeeping (see README); the files and settings stay in the installing user's
+         profile. -->
+
+    <!-- A newer build replaces the old one; the same version replaces itself, which keeps
+         reinstalling after a rebuild (version unchanged) predictable. -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of Exchange Tray is already installed. Uninstall it first if you really want this older build." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- An upgrade or an uninstall must not fail because the widget is running. It has no
+         window to close (the taskbar readout is a child of the shell), so terminate it. -->
+    <util:CloseApplication Id="CloseRunningWidget"
+                           Target="exchange-tray.exe"
+                           Description="Exchange Tray is running and will be closed so it can be updated or removed."
+                           RebootPrompt="no"
+                           TerminateProcess="1" />
+
+    <!-- Control Panel / Settings > Apps -->
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/mandantes-cpa/exchange-tray" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/mandantes-cpa/exchange-tray#readme" />
+
+    <Icon Id="AppIcon" SourceFile="exchange-tray.ico" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <ui:WixUI Id="WixUI_Minimal" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Exchange Tray" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Exchange Tray" />
+    </StandardDirectory>
+
+    <Component Id="MainExecutable" Directory="INSTALLFOLDER" Guid="3a6f1c88-2d54-4e7b-8a19-6c2b5e9d4f03">
+      <File Id="ExeFile" Source="$(var.AppExe)" />
+
+      <!-- Per-user components must be keyed by a registry value, not the file (ICE38/ICE43):
+           Windows Installer uses the keypath to tell whether the component is present. -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\mandantes-cpa\ExchangeTray"
+                     Name="InstallDir"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+
+      <Shortcut Id="StartMenuShortcut"
+                Directory="AppMenuFolder"
+                Name="Exchange Tray"
+                Description="The exchange rate in your taskbar"
+                Target="[#ExeFile]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+
+      <!-- The installer owns the autostart value so that it points at the installed copy and
+           is removed again on uninstall instead of being left dangling. The app's own
+           "Start with Windows" toggle writes and deletes this same value. It is not the
+           component's keypath, so turning it off does not upset the installer. -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="ExchangeTray"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]exchange-tray.exe&quot;" />
+
+      <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <!-- Only removed if empty, so another program's %LOCALAPPDATA%\Programs survives. -->
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+    </Component>
+
+    <Feature Id="MainFeature" Title="Exchange Tray" Level="1" AllowAbsent="no">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+
+  </Package>
+</Wix>

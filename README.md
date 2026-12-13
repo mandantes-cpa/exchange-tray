@@ -1,0 +1,183 @@
+# Exchange Tray
+
+**One exchange rate, always visible in the Windows 11 taskbar.**
+
+Exchange Tray shows a single currency rate next to the clock, so you can glance at it while you work.
+It is drawn to look like part of the taskbar:
+
+![Exchange Tray's readout in the Windows 11 taskbar, left of the notification area and the clock](docs/readout.png)
+
+Hover over it to see where the number comes from, when it was last updated, and whether it is still
+current.
+
+## How it works
+
+Cloudflare watches the rate. Exchange Tray waits.
+
+1. A small Cloudflare Worker, [exchange-tray-feed](https://github.com/mandantes-cpa/exchange-tray-feed),
+   checks the Wise mid-market rate once a minute.
+2. When the rate changes, the Worker writes the new number down and sends it to every app that is
+   waiting.
+3. Exchange Tray holds one quiet connection open. It changes its number only when that message
+   arrives. It never asks Wise itself, and it has no timer behind the readout.
+
+The app therefore uses no CPU while the rate holds still, and the traffic while idle is the
+keep-alive of one connection, a few bytes a minute.
+
+## What you can do with it
+
+- **Watch any currency pair.** Pick the two currencies from the menu; the readout shows how much one
+  unit of the first is worth in the second.
+- **See which way the rate moved.** The small arrow points up or down compared with the rate before.
+- **Show currency codes or symbols.** `PHP 64.09`, `USD/PHP 64.09`, or `$/₱ 64.09`.
+- **Copy the details.** One menu item copies the rate, its time and the state of the connection to
+  the clipboard.
+- **Keep your settings.** It remembers your pair and shows the last rate it was given at startup, so
+  the widget is never blank while it connects.
+- **Let it fit in.** It follows your light or dark theme, scales with your display, and steps out of
+  the way while a full-screen game or video is playing.
+
+## What you need
+
+- Windows 11 (64-bit). Windows 10 has not been tested.
+- Your own rate feed: a free Cloudflare Worker. Setup takes about five minutes and is described in
+  the [feed's README](https://github.com/mandantes-cpa/exchange-tray-feed).
+- No administrator rights, no extra runtime and no services.
+
+## Install
+
+> **A Windows warning on first run, with either option.** The app is not code-signed yet, so Windows
+> calls the publisher unknown and may show *Windows protected your PC*. Click **More info → Run
+> anyway**. This warning comes from the missing signature, not from anything the app does.
+
+### Option 1: the installer (recommended)
+
+1. Open the [Releases page](https://github.com/mandantes-cpa/exchange-tray/releases).
+2. Download `ExchangeTray-<version>-x64.msi` — the newest release is at the top.
+3. Double-click the downloaded file and follow the prompts. It installs for your account only, so
+   Windows does not ask for an administrator password.
+4. Start **Exchange Tray** from the Start menu. The readout appears next to the clock, just left of
+   the notification area. **Start with Windows** is switched on for you.
+
+### Option 2: the portable app
+
+There is no installation: it is a single `exchange-tray.exe`. Put it in a folder you plan to keep,
+double-click it, and turn on **Start with Windows** from the menu.
+
+## Set it up
+
+1. Deploy the feed once, following its README. It ends with an address like
+   `https://exchange-tray-feed.your-name.workers.dev/v1/YOUR_KEY/rate`.
+2. Right-click the tray icon, or click the readout, and choose **Rate feed address...**.
+3. Paste the address and press **Save**. The readout fills in as soon as the feed answers.
+
+The same address also lives in `%APPDATA%\ExchangeTray\config.toml` as `feed_url`, if you prefer to
+paste it there.
+
+## Use it
+
+| Menu item | What it does |
+| --- | --- |
+| **Refresh now** | Connects again, which makes the feed answer with the current rate at once. |
+| **Swap to PHP/USD** | Flips the two currencies around. |
+| **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
+| **Feed: live · changed 5 min ago** | A grey line that says where the connection stands and how long ago the rate last changed. |
+| **Rate feed address...** | Sets the address of your rate feed. |
+| **Show currency signs** | `$/₱ 64.09` instead of `USD/PHP 64.09`. |
+| **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
+| **Start with Windows** | Starts the app automatically when you sign in. |
+| **About** / **Exit** | Shows the version and where the number comes from, or closes the app. |
+
+**Hover over the readout** to see the rate, when Wise made the quote, whether the connection is live,
+and any problem that needs your attention.
+
+**A dot after the number** (`PHP 64.09·`) means the number can no longer be trusted: the connection
+to the feed has been down for more than ten minutes. A rate that holds still for a whole weekend is
+not marked, because a connected feed has nothing to say while the number does not change; the
+tooltip still shows when Wise made the quote.
+
+**The connection is remade** when the PC wakes from sleep, when you unlock the screen, when the pair
+changes, and when you choose **Refresh now**. A dropped connection is retried at once, then with a
+growing pause up to one minute.
+
+**On first start** the app picks the currencies for your Windows region. A machine set to the
+Philippines starts with USD → PHP, for example. You can change it any time from the menu.
+
+## Where the numbers come from
+
+- **Wise** — the live mid-market rate: the rate before any fees, so not necessarily what a transfer
+  would get you. Your own Worker reads it once a minute, so Exchange Tray never contacts Wise.
+- **Cloudflare** — the Worker and its storage. Free of charge at this size. See the
+  [feed's README](https://github.com/mandantes-cpa/exchange-tray-feed).
+
+Exchange Tray is not affiliated with Wise. Wise's public feed may change or stop.
+
+## Change the settings by hand (optional)
+
+Everything can be changed from the menu. If you prefer, the settings also live in a text file:
+
+`%APPDATA%\ExchangeTray\config.toml`
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `from` | `USD` | The currency you are converting from. |
+| `to` | `PHP` | The currency you are converting to. |
+| `decimals` | `2` | How many decimal places to show (0–8). |
+| `show_pair` | `true` | Show `USD/PHP` in front of the number. |
+| `symbols` | `false` | Show currency signs instead of codes. |
+| `show_trend` | `true` | Show the up/down arrow. |
+| `feed_url` | (empty) | The full address of your rate feed, key included. |
+
+Changing something in the menu rewrites this file without its comments. If you edit the file by
+hand, the app picks it up the next time it starts.
+
+## Uninstall
+
+**If you used the installer**
+
+1. Open **Settings → Apps → Installed apps**, find **Exchange Tray** and choose **Uninstall**.
+2. Your settings and the cached rate are left behind on purpose, so a reinstall keeps your pair. To
+   remove them too, delete the folders `%APPDATA%\ExchangeTray` and `%LOCALAPPDATA%\ExchangeTray`.
+3. Delete the Worker and its key if you no longer want the feed.
+
+**If you used the portable app**
+
+1. Open the menu and choose **Exit**.
+2. Turn off **Start with Windows** first, then delete `exchange-tray.exe` and the two folders above.
+
+Nothing else is installed either way — no services, no drivers, no scheduled tasks.
+
+## If something looks wrong
+
+- **The readout shows `—`.** There is no rate yet. The menu line says whether the app is connecting,
+  and the log says why it could not.
+- **The menu says `Feed: no feed address set`.** Paste the address with **Rate feed address...**.
+- **It says the feed refused the key.** The key in the address is not the one the Worker holds. Copy
+  the address again from the feed's README.
+- **There is a dot after the number.** The connection to the feed has been down for a while.
+  Hover over the readout for the reason.
+- **The readout is hidden.** It hides itself while a full-screen game or video is playing, and comes
+  back when you return to the desktop.
+- **You need the details for a bug report.** The app keeps a small log at
+  `%LOCALAPPDATA%\ExchangeTray\exchange-tray.log`.
+
+## Privacy
+
+Exchange Tray talks to one address: your own rate feed. There is no telemetry, no crash reporting,
+no update check and no account. The key in the feed address is only ever sent to that Worker. The
+last rate is kept on your own disk, so the readout is filled straight away on the next start.
+
+## Limitations
+
+- One currency pair at a time. There is no history, no chart and no alerts.
+- Windows 11 only, and it needs the taskbar to be visible.
+- It docks to one taskbar; with several displays it chooses the one you started it on.
+- It needs your own Worker. There is no shared public feed.
+
+## License
+
+MIT — see [LICENSE](LICENSE). You are free to use, change and share it, as long as the copyright
+notice stays.
+
+The exchange rates themselves are not covered by that licence: Wise rates come from Wise, under its
+own terms.

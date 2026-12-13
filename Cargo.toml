@@ -1,0 +1,21 @@
+[package]
+name = "exchange-tray"
+version = "0.1.21"
+edition = "2021"
+description = "Exchange rate docked into the Windows 11 taskbar, fed by Cloudflare and pushed on change"
+repository = "https://github.com/mandantes-cpa/exchange-tray"
+license = "MIT"
+readme = "README.md"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
