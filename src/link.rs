@@ -513,6 +513,54 @@ impl Endpoint {
     }
 }
 
+/// The feed's status page in a browser.
+///
+/// The pasted address is the same feed, so `rate` or `ws` at the end becomes
+/// `status`. `wss://` becomes `https://` because that is what a browser opens.
+pub fn status_url(feed_url: &str) -> Result<String, String> {
+    let address = feed_url.trim();
+    let (scheme, rest) = if let Some(rest) = address.strip_prefix("wss://") {
+        ("https", rest)
+    } else if let Some(rest) = address.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = address.strip_prefix("ws://") {
+        ("http", rest)
+    } else if let Some(rest) = address.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return Err("the rate feed address must start with https://".to_string());
+    };
+
+    let (authority, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err("the rate feed address has no host".to_string());
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, _)) => host,
+        None => authority,
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host == "::1";
+    if scheme == "http" && !loopback {
+        return Err("the rate feed address must start with https://".to_string());
+    }
+
+    let path = path.trim_end_matches('/');
+    let base = path
+        .strip_suffix("/rate")
+        .or_else(|| path.strip_suffix("/ws"))
+        .unwrap_or(path);
+    if base.is_empty() {
+        return Err("the rate feed address must include the key".to_string());
+    }
+    Ok(format!("{scheme}://{authority}{base}/status"))
+}
+
 fn refusal(status: u32) -> String {
     match status {
         401 => "the rate feed refused the key in the address".to_string(),
@@ -537,9 +585,37 @@ fn io_error(what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Endpoint;
+    use super::{status_url, Endpoint};
 
     #[test]
+    #[test]
+    fn the_rate_address_becomes_the_status_page() {
+        for address in [
+            "https://feed.example/v1/key-000000000000/rate",
+            "wss://feed.example/v1/key-000000000000/ws",
+            "  https://feed.example/v1/key-000000000000  ",
+        ] {
+            assert_eq!(
+                status_url(address).as_deref(),
+                Ok("https://feed.example/v1/key-000000000000/status"),
+                "{address}"
+            );
+        }
+        // A local Worker is tried over plain http, so the page is opened that way too.
+        assert_eq!(
+            status_url("http://127.0.0.1:8799/v1/key-000000000000/rate").as_deref(),
+            Ok("http://127.0.0.1:8799/v1/key-000000000000/status")
+        );
+    }
+
+    #[test]
+    fn a_status_page_needs_a_key_and_https() {
+        assert!(status_url("").is_err());
+        assert!(status_url("https://feed.example/").is_err());
+        assert!(status_url("https://feed.example/rate").is_err());
+        assert!(status_url("http://feed.example/v1/key-000000000000/rate").is_err());
+    }
+
     fn the_guide_address_becomes_the_live_connection() {
         let endpoint = Endpoint::parse(
             "https://exchange-tray-feed.example.workers.dev/v1/leltrayfeed-usd-php-7f3kqm/rate",

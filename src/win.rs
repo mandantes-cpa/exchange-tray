@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::win32::*;
 
 use crate::config::Config;
-use crate::link::{Net, WM_APP_RATE};
+use crate::link::{status_url, Net, WM_APP_RATE};
 use crate::state::Shared;
 use crate::widget::{self, Placement};
 
@@ -38,6 +38,8 @@ const ID_EXIT: usize = 106;
 const ID_SYMBOLS: usize = 111;
 /// Where the rate feed's address is typed in.
 const ID_FEED_URL: usize = 113;
+/// Opens the feed's status page in the browser.
+const ID_FEED_STATUS: usize = 114;
 
 const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
 const ID_FROM_FIRST: usize = 1000;
@@ -1865,6 +1867,17 @@ unsafe fn open_menu(p: *mut App) {
     let feed_url = widget::wide("Rate feed address...");
     AppendMenuW(menu, MF_STRING, ID_FEED_URL, feed_url.as_ptr());
 
+    // The page the feed serves, built from the same address: the watched pairs
+    // and the time of the last check, so the cron can be checked without the
+    // Cloudflare dashboard. Grey with no address, since there is nothing to open.
+    let status_page = widget::wide("Feed status in browser");
+    let status_flags = if cfg.feed_url.trim().is_empty() {
+        MF_STRING | MF_GRAYED
+    } else {
+        MF_STRING
+    };
+    AppendMenuW(menu, status_flags, ID_FEED_STATUS, status_page.as_ptr());
+
     let signs = widget::wide("Show currency signs");
     let signs_flags = if cfg.symbols {
         MF_STRING | MF_CHECKED
@@ -1986,6 +1999,24 @@ unsafe fn on_command(p: *mut App, id: usize) {
             a.shared.forget_prev();
             a.net.poke();
             settings_changed(a);
+        }
+        ID_FEED_STATUS => {
+            // The feed address already holds the key, so the page needs no more.
+            match status_url(&(*p).cfg.feed_url) {
+                Ok(url) => {
+                    let operation = widget::wide("open");
+                    let page = widget::wide(&url);
+                    ShellExecuteW(
+                        no_hwnd(),
+                        operation.as_ptr(),
+                        page.as_ptr(),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+                Err(problem) => notice(p, "Feed status page", &problem),
+            }
         }
         ID_AUTOSTART => set_autostart(!autostart_enabled()),
         ID_ABOUT => {

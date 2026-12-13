@@ -83,6 +83,7 @@ paste it there.
 | **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
 | **Feed: live · changed 5 min ago** | A grey line that says where the connection stands and how long ago the rate last changed. |
 | **Rate feed address...** | Sets the address of your rate feed. |
+| **Feed status in browser** | Opens the feed's status page: the watched pairs and the time of the last check. |
 | **Show currency signs** | `$/₱ 64.09` instead of `USD/PHP 64.09`. |
 | **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
 | **Start with Windows** | Starts the app automatically when you sign in. |
