@@ -448,14 +448,56 @@ impl Endpoint {
     /// accepted only for this machine, so a local Worker can be tried without a
     /// certificate.
     pub fn parse(feed_url: &str, from: &str, to: &str, codes: bool) -> Result<Endpoint, String> {
-        let address = feed_url.trim();
-        let (secure, rest) = if let Some(rest) = address.strip_prefix("wss://") {
+        let address = Address::read(feed_url)?;
+        let (host, port) = match address.authority.rsplit_once(':') {
+            Some((host, port)) => {
+                let port = port
+                    .parse::<u16>()
+                    .map_err(|_| format!("{port} is not a port number"))?;
+                (host.to_string(), port)
+            }
+            None => (
+                address.authority.to_string(),
+                if address.secure { 443 } else { 80 },
+            ),
+        };
+        if host.is_empty() {
+            return Err("the rate feed address has no host".to_string());
+        }
+
+        let mut query = format!("?from={from}&to={to}");
+        if codes {
+            query.push_str("&codes=1");
+        }
+        Ok(Endpoint {
+            host,
+            port,
+            path: format!("{}/ws{query}", address.base()?),
+            secure: address.secure,
+        })
+    }
+}
+
+/// The parts of a pasted address that the connection and the status page share.
+struct Address<'a> {
+    secure: bool,
+    /// The host and the port as typed.
+    authority: &'a str,
+    /// From the first `/`, or empty when the address has no path.
+    path: &'a str,
+}
+
+impl<'a> Address<'a> {
+    /// Split the address, and refuse one the app must not use.
+    fn read(feed_url: &'a str) -> Result<Address<'a>, String> {
+        let text = feed_url.trim();
+        let (secure, rest) = if let Some(rest) = text.strip_prefix("wss://") {
             (true, rest)
-        } else if let Some(rest) = address.strip_prefix("https://") {
+        } else if let Some(rest) = text.strip_prefix("https://") {
             (true, rest)
-        } else if let Some(rest) = address.strip_prefix("ws://") {
+        } else if let Some(rest) = text.strip_prefix("ws://") {
             (false, rest)
-        } else if let Some(rest) = address.strip_prefix("http://") {
+        } else if let Some(rest) = text.strip_prefix("http://") {
             (false, rest)
         } else {
             return Err("the rate feed address must start with https://".to_string());
@@ -468,19 +510,10 @@ impl Endpoint {
         if authority.is_empty() {
             return Err("the rate feed address has no host".to_string());
         }
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) => {
-                let port = port
-                    .parse::<u16>()
-                    .map_err(|_| format!("{port} is not a port number"))?;
-                (host.to_string(), port)
-            }
-            None => (authority.to_string(), if secure { 443 } else { 80 }),
+        let host = match authority.rsplit_once(':') {
+            Some((host, _)) => host,
+            None => authority,
         };
-        if host.is_empty() {
-            return Err("the rate feed address has no host".to_string());
-        }
-
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host == "127.0.0.1"
             || host == "[::1]"
@@ -488,77 +521,46 @@ impl Endpoint {
         if !secure && !loopback {
             return Err("the rate feed address must start with https://".to_string());
         }
+        Ok(Address {
+            secure,
+            authority,
+            path,
+        })
+    }
 
-        let path = path.trim_end_matches('/');
-        let path = match path.strip_suffix("/rate") {
-            Some(base) => format!("{base}/ws"),
-            None if path.ends_with("/ws") => path.to_string(),
-            None if path.is_empty() => "/ws".to_string(),
-            None => format!("{path}/ws"),
-        };
-        if path == "/ws" {
+    /// `https` for the browser, and only this machine may use `http`.
+    fn scheme(&self) -> &'static str {
+        if self.secure {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
+    /// The path without `/rate` or `/ws`: both address the same feed.
+    fn base(&self) -> Result<&'a str, String> {
+        let path = self.path.trim_end_matches('/');
+        let base = path
+            .strip_suffix("/rate")
+            .or_else(|| path.strip_suffix("/ws"))
+            .unwrap_or(path);
+        if base.is_empty() {
             return Err("the rate feed address must include the key".to_string());
         }
-
-        let mut query = format!("?from={from}&to={to}");
-        if codes {
-            query.push_str("&codes=1");
-        }
-        Ok(Endpoint {
-            host,
-            port,
-            path: format!("{path}{query}"),
-            secure,
-        })
+        Ok(base)
     }
 }
 
-/// The feed's status page in a browser.
-///
-/// The pasted address is the same feed, so `rate` or `ws` at the end becomes
-/// `status`. `wss://` becomes `https://` because that is what a browser opens.
+/// The feed's status page in a browser: the same address, with `/status` at the
+/// end. `wss://` becomes `https://` because that is what a browser opens.
 pub fn status_url(feed_url: &str) -> Result<String, String> {
-    let address = feed_url.trim();
-    let (scheme, rest) = if let Some(rest) = address.strip_prefix("wss://") {
-        ("https", rest)
-    } else if let Some(rest) = address.strip_prefix("https://") {
-        ("https", rest)
-    } else if let Some(rest) = address.strip_prefix("ws://") {
-        ("http", rest)
-    } else if let Some(rest) = address.strip_prefix("http://") {
-        ("http", rest)
-    } else {
-        return Err("the rate feed address must start with https://".to_string());
-    };
-
-    let (authority, path) = match rest.find('/') {
-        Some(at) => (&rest[..at], &rest[at..]),
-        None => (rest, ""),
-    };
-    if authority.is_empty() {
-        return Err("the rate feed address has no host".to_string());
-    }
-    let host = match authority.rsplit_once(':') {
-        Some((host, _)) => host,
-        None => authority,
-    };
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "[::1]"
-        || host == "::1";
-    if scheme == "http" && !loopback {
-        return Err("the rate feed address must start with https://".to_string());
-    }
-
-    let path = path.trim_end_matches('/');
-    let base = path
-        .strip_suffix("/rate")
-        .or_else(|| path.strip_suffix("/ws"))
-        .unwrap_or(path);
-    if base.is_empty() {
-        return Err("the rate feed address must include the key".to_string());
-    }
-    Ok(format!("{scheme}://{authority}{base}/status"))
+    let address = Address::read(feed_url)?;
+    Ok(format!(
+        "{}://{}{}/status",
+        address.scheme(),
+        address.authority,
+        address.base()?
+    ))
 }
 
 fn refusal(status: u32) -> String {
@@ -588,7 +590,6 @@ mod tests {
     use super::{status_url, Endpoint};
 
     #[test]
-    #[test]
     fn the_rate_address_becomes_the_status_page() {
         for address in [
             "https://feed.example/v1/key-000000000000/rate",
@@ -616,6 +617,7 @@ mod tests {
         assert!(status_url("http://feed.example/v1/key-000000000000/rate").is_err());
     }
 
+    #[test]
     fn the_guide_address_becomes_the_live_connection() {
         let endpoint = Endpoint::parse(
             "https://exchange-tray-feed.example.workers.dev/v1/leltrayfeed-usd-php-7f3kqm/rate",
