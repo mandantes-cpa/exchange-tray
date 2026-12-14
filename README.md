@@ -98,8 +98,18 @@ not marked, because a connected feed has nothing to say while the number does no
 tooltip still shows when Wise made the quote.
 
 **The connection is remade** when the PC wakes from sleep, when you unlock the screen, when the pair
-changes, and when you choose **Refresh now**. A dropped connection is retried at once, then with a
-growing pause up to one minute.
+changes, and when you choose **Refresh now**. A dropped connection is retried at once, then after 1,
+2, 4, 8, 16 and 32 seconds, and from then on every minute.
+
+**When the network drops**, the readout stays as it is. Nothing pops up, nothing restarts and the
+number does not move. The tooltip says the app is not connected and gives the reason; that reason
+is the one from the first failure, and it goes when the link is back. A drop shorter than ten
+minutes leaves the readout unchanged. After ten minutes without a message from the feed, the dot
+joins the number, and the next message takes it away.
+
+**When the PC wakes or you unlock it**, the app remakes the connection at once and restarts its
+waiting timers, so the number does not flicker grey in the moment before the new link answers. A
+number that was current before the sleep is still current after it, until the feed says otherwise.
 
 **On first start** the app picks the currencies for your Windows region. A machine set to the
 Philippines starts with USD → PHP, for example. You can change it any time from the menu.

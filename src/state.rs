@@ -168,7 +168,32 @@ impl Shared {
     }
 
     pub fn set_error(&self, error: Option<String>) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).error = error;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // A retry that fails the same way says nothing new: no repaint, no
+        // tooltip rewrite, no Shell_NotifyIcon call once a minute.
+        if guard.error == error {
+            return;
+        }
+        guard.error = error;
+        drop(guard);
+        self.bump();
+    }
+
+    /// Back from sleep or a lock: the connection is about to be remade.
+    ///
+    /// The number was current when the screen went off, and the reconnect takes
+    /// a moment. Restarting both timers here stops the readout turning grey in
+    /// the second before the first message of the new link arrives, which would
+    /// be a flicker rather than a fact. A feed that never sends `checked` stays
+    /// untouched, as everywhere else.
+    pub fn restart_checks(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_unix();
+        if guard.checked != 0 {
+            guard.checked = now;
+        }
+        guard.seen = now;
+        drop(guard);
         self.bump();
     }
 
@@ -505,6 +530,33 @@ mod tests {
         assert_eq!(head, 12);
         assert_eq!(codes.iter().filter(|code| *code == "USD").count(), 1);
         assert!(codes.contains(&"AUD".to_string()));
+    }
+
+    /// Back from a long sleep: the old timestamps would mark the number in the
+    /// moment before the first message of the new link arrived.
+    #[test]
+    fn a_resume_does_not_mark_a_number_that_was_current_before_the_sleep() {
+        let shared = shared(Some(quote(64.09, now_unix() - 8 * 3600)));
+        shared.set_link(Link::Live);
+        shared.note_check(now_unix() - 8 * 3600);
+        assert!(shared.is_stale(), "eight hours of silence is a stop");
+
+        shared.restart_checks();
+        assert!(
+            !shared.is_stale(),
+            "the first check of the new link is due within a minute"
+        );
+    }
+
+    #[test]
+    fn the_same_error_twice_does_not_repaint() {
+        let shared = shared(None);
+        shared.set_error(Some("no answer from the feed".to_string()));
+        let before = shared.version.load(Ordering::Relaxed);
+        shared.set_error(Some("no answer from the feed".to_string()));
+        assert_eq!(shared.version.load(Ordering::Relaxed), before);
+        shared.set_error(Some("cannot connect".to_string()));
+        assert_eq!(shared.version.load(Ordering::Relaxed), before + 1);
     }
 
     #[test]

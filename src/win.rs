@@ -348,6 +348,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             // Back from sleep: the number on screen dates from before the sleep.
             if w as u32 == PBT_APMRESUMEAUTOMATIC || w as u32 == PBT_APMRESUMESUSPEND {
                 // Back from sleep the socket is stale, so it is remade at once.
+                // The timers restart first: the number was current when the
+                // screen went off, and it must not turn grey in the moment
+                // before the new link speaks.
+                (*p).shared.restart_checks();
                 (*p).net.poke();
             }
             0
@@ -355,6 +359,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_WTSSESSION_CHANGE => {
             // The unlock is when somebody looks at the number again.
             if w == WTS_SESSION_UNLOCK {
+                (*p).shared.restart_checks();
                 (*p).net.poke();
             }
             0
