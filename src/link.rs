@@ -255,6 +255,9 @@ fn session(
 
         shared.set_link(Link::Live);
         shared.set_error(None);
+        // The other half of a drop: without this the log only ever says when the
+        // link ended, never that it came back.
+        log::note(&format!("link: connected to {}", cfg.feed_url));
 
         receive(shared, handles.socket, host, &cfg.feed_url)
     }
