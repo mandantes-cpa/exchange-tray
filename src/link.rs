@@ -330,6 +330,9 @@ enum Incoming {
         stamp: u64,
         #[serde(default)]
         codes: Option<Vec<String>>,
+        /// Present when the feed sends a message after every check.
+        #[serde(default)]
+        checked: Option<u64>,
     },
     #[serde(rename = "rate")]
     Rate {
@@ -343,6 +346,13 @@ enum Incoming {
     },
     #[serde(rename = "codes")]
     Codes { list: Vec<String> },
+    /// The monitor ran. The moment is taken from the local clock, not from the
+    /// feed's: the two only have to agree with each other.
+    #[serde(rename = "checked")]
+    Checked {
+        #[serde(default, rename = "at")]
+        _at: u64,
+    },
     #[serde(rename = "error")]
     Error { message: String },
     #[serde(rename = "pong")]
@@ -361,6 +371,7 @@ fn handle(shared: &Shared, text: &str) {
             rate,
             stamp,
             codes,
+            checked,
         } => {
             if let Some(list) = codes {
                 store::save_codes(&list, now_unix());
@@ -376,6 +387,11 @@ fn handle(shared: &Shared, text: &str) {
                 };
                 store::save_quote(&quote);
                 shared.set_quote(quote);
+            }
+            if checked.is_some() {
+                // The feed promises a message per check, so one is due within a
+                // minute. A dead cron then shows within three.
+                shared.note_check(now_unix());
             }
         }
         Incoming::Rate {
@@ -409,6 +425,7 @@ fn handle(shared: &Shared, text: &str) {
             log::note(&format!("link: the feed said: {message}"));
             shared.set_error(Some(message));
         }
+        Incoming::Checked { .. } => shared.note_check(now_unix()),
         Incoming::Pong => {}
     }
 }
@@ -590,7 +607,22 @@ fn io_error(what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{status_url, Endpoint};
+    use super::{status_url, Endpoint, Incoming};
+
+    #[test]
+    fn a_hello_can_say_the_feed_sends_checks() {
+        let hello: Incoming =
+            serde_json::from_str(r#"{"t":"hello","from":"USD","to":"PHP","checked":1797167042}"#)
+                .expect("parses");
+        assert!(matches!(hello, Incoming::Hello { checked: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_check_message_is_read() {
+        let checked: Incoming =
+            serde_json::from_str(r#"{"t":"checked","at":1797167042}"#).expect("parses");
+        assert!(matches!(checked, Incoming::Checked { .. }));
+    }
 
     #[test]
     fn the_rate_address_becomes_the_status_page() {

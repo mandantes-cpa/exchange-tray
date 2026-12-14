@@ -63,6 +63,8 @@ struct Inner {
     error: Option<String>,
     /// When the last message from the feed arrived.
     seen: u64,
+    /// When the feed's monitor last said it ran a check, 0 when it never has.
+    checked: u64,
     /// Something to tell the user that no reconnect will fix, e.g. an
     /// unreadable config.toml.
     notice: Option<String>,
@@ -85,6 +87,12 @@ fn now_unix() -> u64 {
 /// How long the last number may stand after the connection goes before it is marked.
 const MAX_SILENCE: u64 = 600;
 
+/// How long the feed may go without a check before the rate is marked.
+///
+/// The cron runs once a minute, so three silent minutes mean the monitor stopped,
+/// not that the market is quiet.
+const CHECK_SILENCE: u64 = 180;
+
 impl Shared {
     pub fn cold_start(
         cfg: Config,
@@ -101,6 +109,7 @@ impl Shared {
                 // Nothing has been heard yet, so a cached rate is unconfirmed
                 // until the first message arrives.
                 seen: 0,
+                checked: 0,
                 notice,
             }),
             version: AtomicU64::new(0),
@@ -142,8 +151,20 @@ impl Shared {
             return;
         }
         guard.link = link;
+        // A new connection starts the check timer again: the first check of a
+        // fresh link is due within a minute, and an old timestamp would mark the
+        // number stale the moment it reconnects.
+        if link == Link::Live && guard.checked != 0 {
+            guard.checked = now_unix();
+        }
         drop(guard);
         self.bump();
+    }
+
+    /// The feed's monitor ran a check. No version bump: the window asks
+    /// `is_stale` on every two-second tick, and a message a minute is not a repaint.
+    pub fn note_check(&self, at: u64) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).checked = at;
     }
 
     pub fn set_error(&self, error: Option<String>) {
@@ -234,7 +255,7 @@ impl Shared {
         if quote.from != cfg.from || quote.to != cfg.to {
             return true;
         }
-        stale_reason(quote, guard.link, guard.seen, now).is_some()
+        stale_reason(quote, guard.link, guard.seen, guard.checked, now).is_some()
     }
 
     /// Seconds since the rate on screen last changed.
@@ -251,11 +272,12 @@ impl Shared {
 
     pub fn describe(&self, cfg: &Config) -> Display {
         let (value, previous, stamp) = self.quote_for(cfg);
-        let (link, seen, error, notice) = {
+        let (link, seen, checked, error, notice) = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.link,
                 guard.seen,
+                guard.checked,
                 guard.error.clone(),
                 guard.notice.clone(),
             )
@@ -265,7 +287,7 @@ impl Shared {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             match guard.quote.as_ref() {
                 Some(quote) if quote.from == cfg.from && quote.to == cfg.to => {
-                    stale_reason(quote, link, seen, now)
+                    stale_reason(quote, link, seen, checked, now)
                 }
                 _ => Some("no rate yet"),
             }
@@ -309,12 +331,24 @@ impl Shared {
 /// Silence is not staleness. A weekend rate can hold still for two days, and the
 /// feed answers that with silence because there is nothing to send. So the age of
 /// the quote says nothing about whether the number is current: only the state of
-/// the connection does. The tooltip still names the quote's own time, so an old
-/// stamp can be read where it matters.
-fn stale_reason(_quote: &Quote, link: Link, seen: u64, now: u64) -> Option<&'static str> {
+/// the connection does, and the feed's own word that it is still checking. The
+/// tooltip still names the quote's own time, so an old stamp can be read where it
+/// matters.
+fn stale_reason(
+    _quote: &Quote,
+    link: Link,
+    seen: u64,
+    checked: u64,
+    now: u64,
+) -> Option<&'static str> {
     if link == Link::Live {
-        // Connected: the feed checks every minute and would have said something
-        // if the rate had moved.
+        // Connected and quiet is normal. Connected with no check for three
+        // minutes means the monitor stopped, and its silence now proves nothing.
+        // `checked` is 0 when the feed never sends a check at all: a Worker older
+        // than this app must not look broken.
+        if checked != 0 && now.saturating_sub(checked) > CHECK_SILENCE {
+            return Some("the feed has not checked for three minutes");
+        }
         return None;
     }
     if now.saturating_sub(seen) > MAX_SILENCE {
@@ -397,6 +431,53 @@ mod tests {
         assert_eq!(shown.line, "USD/PHP 64.09");
         // The quote's own time is still in the tooltip, where it can be read.
         assert!(shown.tooltip.contains("as of "), "{}", shown.tooltip);
+    }
+
+    #[test]
+    fn a_live_link_goes_stale_when_the_feed_stops_checking() {
+        let shared = shared(Some(quote(64.09, now_unix())));
+        shared.set_link(Link::Live);
+        shared.note_check(now_unix() - 181);
+
+        assert!(shared.is_stale());
+        let shown = shared.describe(&Config::default());
+        assert!(shown.line.ends_with('·'), "{}", shown.line);
+        assert!(
+            shown.tooltip.contains("the feed has not checked for three minutes"),
+            "{}",
+            shown.tooltip
+        );
+    }
+
+    #[test]
+    fn a_running_monitor_keeps_the_rate_live() {
+        let shared = shared(Some(quote(64.09, now_unix())));
+        shared.set_link(Link::Live);
+        shared.note_check(now_unix());
+        assert!(!shared.is_stale());
+    }
+
+    #[test]
+    fn a_reconnect_restarts_the_check_timer() {
+        let shared = shared(Some(quote(64.09, now_unix())));
+        shared.set_link(Link::Live);
+        shared.note_check(now_unix() - 1000);
+        assert!(shared.is_stale());
+
+        shared.set_link(Link::Waiting);
+        shared.set_link(Link::Live);
+        assert!(
+            !shared.is_stale(),
+            "the first check of a new link is due within a minute"
+        );
+    }
+
+    #[test]
+    fn a_feed_that_never_sends_a_check_is_not_marked() {
+        // A Worker older than this app sends no checks; that is not a fault.
+        let shared = shared(Some(quote(64.09, now_unix())));
+        shared.set_link(Link::Live);
+        assert!(!shared.is_stale());
     }
 
     #[test]

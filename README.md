@@ -19,7 +19,8 @@ Cloudflare watches the rate. Exchange Tray waits.
 2. When the rate changes, the Worker writes the new number down and sends it to every app that is
    waiting.
 3. Exchange Tray holds one quiet connection open. It changes its number only when that message
-   arrives. It never asks Wise itself, and it has no timer behind the readout.
+   arrives. It never asks Wise itself, and it has no timer behind the readout. The feed also says
+   after each check, so a stopped monitor marks the number stale instead of leaving a live dot.
 
 The app therefore uses no CPU while the rate holds still, and the traffic while idle is the
 keep-alive of one connection, a few bytes a minute.
