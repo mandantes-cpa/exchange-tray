@@ -583,6 +583,89 @@ pub fn status_url(feed_url: &str) -> Result<String, String> {
     ))
 }
 
+/// Try a feed address the way the settings window's Test button does: one
+/// plain GET of the status page, no WebSocket. `Ok` means the feed took the
+/// key; the error is the sentence to show under the field.
+pub fn test_feed(feed_url: &str) -> Result<(), String> {
+    let page = status_url(feed_url)?;
+    let address = Address::read(&page)?;
+    let (host, port) = match address.authority.rsplit_once(':') {
+        Some((host, port)) => {
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| format!("{port} is not a port number"))?;
+            (host.to_string(), port)
+        }
+        None => (
+            address.authority.to_string(),
+            if address.secure { 443 } else { 80 },
+        ),
+    };
+    if host.is_empty() {
+        return Err("the rate feed address has no host".to_string());
+    }
+
+    let mut handles = Chain::default();
+    unsafe {
+        handles.session = WinHttpOpen(
+            wide("Exchange Tray").as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            null(),
+            null(),
+            0,
+        );
+        if handles.session.is_null() {
+            return Err(io_error("could not start WinHTTP"));
+        }
+        WinHttpSetTimeouts(handles.session, 5_000, 5_000, 5_000, 10_000);
+
+        handles.connect = WinHttpConnect(handles.session, wide(&host).as_ptr(), port, 0);
+        if handles.connect.is_null() {
+            return Err(io_error(&format!("could not reach {host}")));
+        }
+
+        handles.request = WinHttpOpenRequest(
+            handles.connect,
+            wide("GET").as_ptr(),
+            wide(address.path).as_ptr(),
+            null(),
+            null(),
+            null(),
+            if address.secure {
+                WINHTTP_FLAG_SECURE
+            } else {
+                0
+            },
+        );
+        if handles.request.is_null() {
+            return Err(io_error("could not build the request"));
+        }
+
+        if WinHttpSendRequest(handles.request, null(), 0, null(), 0, 0, 0) == 0 {
+            return Err(io_error("the request could not be sent"));
+        }
+        if WinHttpReceiveResponse(handles.request, std::ptr::null_mut()) == 0 {
+            return Err(io_error("no answer from the feed"));
+        }
+
+        let mut status: u32 = 0;
+        let mut length = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            handles.request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null::<u16>(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut length,
+            std::ptr::null_mut(),
+        );
+        if status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(status))
+        }
+    }
+}
+
 fn refusal(status: u32) -> String {
     match status {
         401 => "the rate feed refused the key in the address".to_string(),
@@ -607,7 +690,7 @@ fn io_error(what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{status_url, Endpoint, Incoming};
+    use super::{status_url, test_feed, Endpoint, Incoming};
 
     #[test]
     fn a_hello_can_say_the_feed_sends_checks() {
@@ -700,6 +783,15 @@ mod tests {
     fn something_that_is_not_an_address_is_refused() {
         assert!(Endpoint::parse("", "USD", "PHP", false).is_err());
         assert!(Endpoint::parse("exchange-tray-feed.workers.dev", "USD", "PHP", false).is_err());
+    }
+
+    #[test]
+    fn testing_a_bad_address_answers_before_any_connection() {
+        let err = test_feed("http://example.com/v1/key-000000000000/rate")
+            .expect_err("a plain address is refused");
+        assert!(err.contains("https"), "{err}");
+        assert!(test_feed("").is_err());
+        assert!(test_feed("https://feed.example/").is_err(), "no key, no test");
     }
 
     #[test]

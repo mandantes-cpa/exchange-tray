@@ -1,12 +1,14 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod currencies;
 mod display;
 mod link;
 mod log;
 mod state;
 mod store;
 mod symbols;
+mod ui;
 mod widget;
 mod win32;
 mod win;
@@ -27,7 +29,7 @@ fn main() {
         }
     }
 
-    let (cfg, notice) = config::Config::load_or_create();
+    let (cfg, notice, first_run) = config::Config::load_or_create();
     if let Some(text) = notice.as_deref() {
         log::note(text);
     }
@@ -45,6 +47,6 @@ fn main() {
     let net = link::start(Arc::clone(&shared));
 
     unsafe {
-        win::run(cfg, shared, net);
+        win::run(cfg, shared, net, first_run);
     }
 }

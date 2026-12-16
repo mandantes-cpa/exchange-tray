@@ -29,6 +29,7 @@ pub type HBITMAP = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HMENU = *mut c_void;
 pub type HGDIOBJ = *mut c_void;
+pub type HPEN = *mut c_void;
 pub type HKEY = *mut c_void;
 pub type HGLOBAL = *mut c_void;
 pub type HANDLE = *mut c_void;
@@ -125,6 +126,27 @@ pub struct WNDCLASSW {
 }
 
 #[repr(C)]
+pub struct DRAWITEMSTRUCT {
+    pub CtlType: u32,
+    pub CtlID: u32,
+    pub itemID: u32,
+    pub itemAction: u32,
+    pub itemState: u32,
+    pub hwndItem: HWND,
+    pub hDC: HDC,
+    pub rcItem: RECT,
+    pub itemData: usize,
+}
+
+#[repr(C)]
+pub struct TRACKMOUSEEVENT {
+    pub cbSize: u32,
+    pub dwFlags: u32,
+    pub hwndTrack: HWND,
+    pub dwHoverTime: u32,
+}
+
+#[repr(C)]
 pub struct PAINTSTRUCT {
     pub hdc: HDC,
     pub fErase: BOOL,
@@ -188,7 +210,47 @@ pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
+pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WM_DRAWITEM: u32 = 0x002B;
+pub const WM_NCDESTROY: u32 = 0x0082;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_SETFOCUS: u32 = 0x0007;
+pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WA_INACTIVE: u32 = 0;
+pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Track the pointer leaving a window, for `TrackMouseEvent`.
+pub const TME_LEAVE: u32 = 2;
+pub const VK_TAB: u32 = 0x09;
+pub const VK_RETURN: u32 = 0x0D;
+pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_PRIOR: u32 = 0x21;
+pub const VK_NEXT: u32 = 0x22;
+pub const VK_LEFT: u32 = 0x25;
+pub const VK_UP: u32 = 0x26;
+pub const VK_RIGHT: u32 = 0x27;
+pub const VK_DOWN: u32 = 0x28;
+pub const EN_CHANGE: u32 = 0x0300;
+pub const LBN_SELCHANGE: u32 = 1;
+pub const LBN_DBLCLK: u32 = 2;
+pub const LB_ADDSTRING: u32 = 0x0180;
+pub const LB_RESETCONTENT: u32 = 0x0184;
+pub const LB_SETCURSEL: u32 = 0x0186;
+pub const LB_GETCURSEL: u32 = 0x0188;
+pub const LB_GETTOPINDEX: u32 = 0x018E;
+pub const LB_SETTOPINDEX: u32 = 0x0197;
+pub const LB_GETITEMDATA: u32 = 0x0199;
+pub const LB_SETITEMDATA: u32 = 0x019A;
+pub const LB_SETITEMHEIGHT: u32 = 0x01A0;
+pub const LB_ITEMFROMPOINT: u32 = 0x01A9;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ODS_DISABLED: u32 = 0x0004;
+pub const WM_SETREDRAW: u32 = 0x000B;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_POWERBROADCAST: u32 = 0x0218;
 /// A lock, unlock or other session change, from `WTSRegisterSessionNotification`.
@@ -208,7 +270,12 @@ pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
 
 /// `DwmSetWindowAttribute`: the dark caption of a window.
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+/// `DwmSetWindowAttribute`: the rounded corners of a window on Windows 11.
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub const GW_CHILD: u32 = 5;
+pub const GWL_STYLE: i32 = -16;
+pub const GWLP_WNDPROC: i32 = -4;
+pub const GWLP_USERDATA: i32 = -21;
 pub const WM_SETICON: u32 = 0x0080;
 pub const IMAGE_ICON: u32 = 1;
 pub const LR_DEFAULTCOLOR: u32 = 0;
@@ -226,25 +293,40 @@ pub const CS_VREDRAW: u32 = 0x0001;
 pub const CS_HREDRAW: u32 = 0x0002;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_SHOW: i32 = 5;
 
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_TABSTOP: u32 = 0x0001_0000;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
 pub const WS_SYSMENU: u32 = 0x0008_0000;
-pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_VSCROLL: u32 = 0x0020_0000;
+/// List box styles: each row is drawn by the window, and the box scrolls.
+pub const LBS_NOTIFY: u32 = 0x0001;
+pub const LBS_OWNERDRAWFIXED: u32 = 0x0010;
+pub const LBS_HASSTRINGS: u32 = 0x0040;
+pub const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
 pub const ES_AUTOHSCROLL: u32 = 0x0080;
-pub const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
+/// The window draws the whole button in `WM_DRAWITEM`.
+pub const BS_OWNERDRAW: u32 = 0x0000_000B;
+pub const SS_CENTER: u32 = 0x0000_0001;
+pub const SS_NOPREFIX: u32 = 0x0000_0080;
+pub const SS_CENTERIMAGE: u32 = 0x0000_0200;
 pub const WM_GETTEXT: u32 = 0x000D;
+pub const WM_SETTEXT: u32 = 0x000C;
 pub const WM_SETFONT: u32 = 0x0030;
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_CTLCOLORLISTBOX: u32 = 0x0134;
+/// `EM_SETMARGINS`: the left and right padding inside a single-line edit.
+pub const EM_SETMARGINS: u32 = 0x00D3;
+pub const EC_LEFTMARGIN: usize = 0x0001;
+pub const EC_RIGHTMARGIN: usize = 0x0002;
+pub const BN_CLICKED: u32 = 0;
 pub const IDOK: usize = 1;
 pub const IDCANCEL: usize = 2;
-pub const COLOR_BTNFACE_BRUSH: HBRUSH = 16usize as HBRUSH;
-pub const SM_CXSCREEN: i32 = 0;
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
-pub const SM_CYSCREEN: i32 = 1;
 pub const GA_ROOT: u32 = 2;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -269,23 +351,34 @@ pub const MF_SEPARATOR: u32 = 0x0000_0800;
 pub const TPM_LEFTALIGN: u32 = 0x0000;
 pub const TPM_RIGHTBUTTON: u32 = 0x0002;
 pub const TPM_BOTTOMALIGN: u32 = 0x0020;
+pub const RDW_INVALIDATE: u32 = 0x0001;
+pub const RDW_ERASE: u32 = 0x0004;
+pub const RDW_ALLCHILDREN: u32 = 0x0080;
 
+pub const DT_LEFT: u32 = 0x0000;
 pub const DT_CENTER: u32 = 0x0001;
 pub const DT_VCENTER: u32 = 0x0004;
 pub const DT_SINGLELINE: u32 = 0x0020;
 pub const DT_NOPREFIX: u32 = 0x0800;
 pub const DT_WORDBREAK: u32 = 0x0010;
 pub const DT_CALCRECT: u32 = 0x0400;
+pub const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 
 pub const TRANSPARENT: i32 = 1;
+pub const OPAQUE: i32 = 2;
 
 pub const FW_NORMAL: u32 = 400;
+pub const FW_SEMIBOLD: u32 = 600;
 pub const DEFAULT_CHARSET: u32 = 1;
 pub const OUT_TT_PRECIS: u32 = 3;
 pub const CLIP_DEFAULT_PRECIS: u32 = 0;
 pub const CLEARTYPE_QUALITY: u32 = 5;
 /// Grayscale smoothing, which is what a transparent surface needs.
-pub const ANTIALIASED_QUALITY: u32 = 2;
+pub const ANTIALIASED_QUALITY: u32 = 4;
+pub const PS_SOLID: i32 = 0;
+pub const NULL_PEN: i32 = 8;
+pub const HOLLOW_BRUSH: i32 = 5;
+pub const SRCCOPY: u32 = 0x00CC_0020;
 
 pub const BI_RGB: u32 = 0;
 pub const DIB_RGB_COLORS: u32 = 0;
@@ -423,8 +516,17 @@ extern "system" {
     pub fn GetUserDefaultLocaleName(name: *mut u16, length: i32) -> i32;
     pub fn GetLocaleInfoEx(locale: PCWSTR, kind: u32, data: *mut u16, length: i32) -> i32;
     pub fn SetFocus(hwnd: HWND) -> HWND;
+    pub fn EnableWindow(hwnd: HWND, enable: BOOL) -> BOOL;
+    pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
+    pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
+    pub fn RedrawWindow(hwnd: HWND, rect: *const RECT, region: *mut c_void, flags: u32) -> BOOL;
+    pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    pub fn CallWindowProcW(prev: isize, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
     pub fn SetProcessDpiAwarenessContext(context: *mut c_void) -> BOOL;
     pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn GetFocus() -> HWND;
+    pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
 }
 
 #[link(name = "gdi32")]
@@ -463,7 +565,25 @@ extern "system" {
     pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
     pub fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
     pub fn DrawTextW(hdc: HDC, text: PCWSTR, count: i32, rect: *mut RECT, format: u32) -> i32;
+    pub fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> BOOL;
+    pub fn GetStockObject(index: i32) -> HGDIOBJ;
     pub fn GetTextExtentPoint32W(hdc: HDC, text: PCWSTR, count: i32, size: *mut SIZE) -> BOOL;
+    pub fn GetTextFaceW(hdc: HDC, count: i32, face: *mut u16) -> i32;
+    pub fn CreatePen(style: i32, width: i32, color: COLORREF) -> HPEN;
+    pub fn MoveToEx(hdc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL;
+    pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
+    pub fn CreateCompatibleBitmap(hdc: HDC, width: i32, height: i32) -> HBITMAP;
+    pub fn BitBlt(
+        dst: HDC,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        src: HDC,
+        src_x: i32,
+        src_y: i32,
+        rop: u32,
+    ) -> BOOL;
 }
 
 #[link(name = "shell32")]
@@ -593,6 +713,7 @@ extern "system" {
 extern "system" {
     pub fn CreateMutexW(attributes: *const c_void, initial_owner: BOOL, name: PCWSTR) -> HANDLE;
     pub fn GetLastError() -> u32;
+    pub fn GetTickCount() -> u32;
     pub fn GetModuleHandleW(name: PCWSTR) -> HINSTANCE;
     pub fn LoadLibraryW(name: PCWSTR) -> HINSTANCE;
     pub fn GetProcAddress(module: HINSTANCE, name: PCSTR) -> FARPROC;

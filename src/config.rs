@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::win32::*;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Base currency; the readout shows units of `to` per one `from`.
@@ -42,6 +42,37 @@ impl Default for Config {
             show_trend: true,
             feed_url: String::new(),
         }
+    }
+}
+
+/// How the readout writes the currencies in front of the number.
+///
+/// The two file keys behind it, `show_pair` and `symbols`, can say four
+/// things; the window offers the three the readout can actually show.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Label {
+    /// The quote currency only: "PHP 64.09".
+    Code,
+    /// Both codes: "USD/PHP 64.09".
+    Pair,
+    /// Signs, with the pair when both sides have one: "$/₱ 64.09".
+    Signs,
+}
+
+impl Config {
+    pub fn label(&self) -> Label {
+        if self.symbols {
+            Label::Signs
+        } else if self.show_pair {
+            Label::Pair
+        } else {
+            Label::Code
+        }
+    }
+
+    pub fn set_label(&mut self, label: Label) {
+        self.show_pair = matches!(label, Label::Pair | Label::Signs);
+        self.symbols = matches!(label, Label::Signs);
     }
 }
 
@@ -99,29 +130,31 @@ impl Config {
         Self::dir().join("config.toml")
     }
 
-    /// The settings, plus a line for the user when the file could not be used.
-    pub fn load_or_create() -> (Config, Option<String>) {
+    /// The settings, a line for the user when the file could not be used, and
+    /// whether this is the first start (the file was written just now).
+    pub fn load_or_create() -> (Config, Option<String>, bool) {
         Self::load_at(&Self::path())
     }
 
-    fn load_at(path: &Path) -> (Config, Option<String>) {
+    fn load_at(path: &Path) -> (Config, Option<String>, bool) {
         if !path.exists() {
             let cfg = Self::first_run();
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let _ = std::fs::write(path, default_toml(&cfg.from, &cfg.to));
-            return (cfg, None);
+            return (cfg, None, true);
         }
 
-        match std::fs::read_to_string(path) {
+        let (cfg, notice) = match std::fs::read_to_string(path) {
             // Say so instead of quietly showing a different pair than the file asks for.
             Ok(text) => match parse(&text) {
                 Ok(cfg) => cfg.sanitised(),
                 Err(err) => fallback(brief(err)),
             },
             Err(err) => fallback(err.to_string()),
-        }
+        };
+        (cfg, notice, false)
     }
 
     /// First start: quote the currency this machine's locale uses, rather than
@@ -404,6 +437,20 @@ mod tests {
         let mut c = Config::default();
         c.swap();
         assert_eq!((c.from.as_str(), c.to.as_str()), ("PHP", "USD"));
+    }
+
+    #[test]
+    fn the_label_is_one_of_three_and_round_trips() {
+        let mut c = Config::default();
+        assert_eq!(c.label(), Label::Pair, "a fresh install shows which pair");
+        for label in [Label::Code, Label::Signs, Label::Pair] {
+            c.set_label(label);
+            assert_eq!(c.label(), label);
+        }
+        c.set_label(Label::Code);
+        assert!(!c.show_pair && !c.symbols);
+        c.set_label(Label::Signs);
+        assert!(c.show_pair && c.symbols, "a pair of signs carries both sides");
     }
 
     #[test]

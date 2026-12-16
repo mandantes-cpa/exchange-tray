@@ -16,8 +16,10 @@ use std::fs;
 use std::path::PathBuf;
 
 const ICON: &str = "assets/exchange-tray.ico";
+const MANIFEST: &str = "assets/exchange-tray.manifest";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_MANIFEST: u16 = 24;
 const LANG_EN_US: u16 = 0x0409;
 const SUBDIRECTORY: u32 = 0x8000_0000;
 const FILE_HEADER: usize = 20;
@@ -39,8 +41,10 @@ struct Image {
 
 fn main() {
     println!("cargo:rerun-if-changed={ICON}");
+    println!("cargo:rerun-if-changed={MANIFEST}");
     let ico = fs::read(ICON).expect("the icon is in the repository");
-    let object = resource_object(&ico);
+    let manifest = fs::read(MANIFEST).expect("the manifest is in the repository");
+    let object = resource_object(&ico, &manifest);
     let path = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("icon.o");
     fs::write(&path, object).expect("the object can be written");
     println!("cargo:rustc-link-arg={}", path.display());
@@ -105,7 +109,7 @@ fn icon_group(images: &[Image]) -> Vec<u8> {
     group
 }
 
-fn resource_object(ico: &[u8]) -> Vec<u8> {
+fn resource_object(ico: &[u8], manifest: &[u8]) -> Vec<u8> {
     let images = images(ico);
     let mut resources: Vec<(u16, u16, Vec<u8>)> = Vec::new();
     for (index, image) in images.iter().enumerate() {
@@ -114,6 +118,8 @@ fn resource_object(ico: &[u8]) -> Vec<u8> {
         resources.push((RT_ICON, index as u16 + 1, ico[from..to].to_vec()));
     }
     resources.push((RT_GROUP_ICON, 1, icon_group(&images)));
+    // The application manifest: Common Controls 6 and PerMonitorV2 DPI.
+    resources.push((RT_MANIFEST, 1, manifest.to_vec()));
     // The directory lists by type, then by name.
     resources.sort_by_key(|(kind, name, _)| (*kind, *name));
 

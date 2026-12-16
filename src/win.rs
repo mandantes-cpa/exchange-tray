@@ -20,6 +20,8 @@ const CF_UNICODETEXT: u32 = 13;
 const WM_APP_REFRESH: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_MENU: u32 = WM_APP + 3;
+/// Open the settings window from outside, for a script or a second start.
+const WM_APP_SETTINGS: u32 = WM_APP + 5;
 
 const TRAY_UID: u32 = 1;
 const TIMER_ID: usize = 1;
@@ -31,23 +33,19 @@ const TIMER_STATE_MS: u32 = 500;
 const ID_REFRESH: usize = 100;
 const ID_SWAP: usize = 101;
 const ID_COPY: usize = 102;
-const ID_CONFIG: usize = 103;
 const ID_AUTOSTART: usize = 104;
 const ID_ABOUT: usize = 105;
 const ID_EXIT: usize = 106;
-const ID_SYMBOLS: usize = 111;
-/// Where the rate feed's address is typed in.
-const ID_FEED_URL: usize = 113;
+const ID_SETTINGS: usize = 107;
 /// Opens the feed's status page in the browser.
 const ID_FEED_STATUS: usize = 114;
 
-const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
 const ID_FROM_FIRST: usize = 1000;
 const ID_TO_FIRST: usize = 2000;
 
 /// The app's own icon, at the size asked for. It is a resource of the exe, so
 /// the file, the tray and the dialogs all show the same picture.
-unsafe fn app_icon(size: i32) -> HICON {
+pub(crate) unsafe fn app_icon(size: i32) -> HICON {
     LoadImageW(
         GetModuleHandleW(null()),
         1usize as PCWSTR,
@@ -64,18 +62,18 @@ fn about_text() -> String {
 Cloudflare Worker you deploy once. Cloudflare checks the rate every minute and tells this app \
 only when the rate changed, so the app never asks Wise itself. Mid-market is the rate before any \
 fee, not what a transfer would fetch.\n\n\
-Rate feed: set its address with \"Rate feed address...\". The key in that address is a secret, \
+Settings: choose \"Settings...\" in the menu to set the pair, the label, the decimals and the \
+rate feed address. The key in that address is a secret, \
 so keep it to yourself.\n\n\
 Config: %APPDATA%\\ExchangeTray\\config.toml\nLog: %LOCALAPPDATA%\\ExchangeTray\\exchange-tray.log",
         env!("CARGO_PKG_VERSION")
     )
 }
 
-static APP: AtomicPtr<App> = AtomicPtr::new(std::ptr::null_mut());
-static PROMPT: AtomicPtr<Prompt> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static APP: AtomicPtr<App> = AtomicPtr::new(std::ptr::null_mut());
 static INSTANCE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-fn no_hwnd() -> HWND {
+pub(crate) fn no_hwnd() -> HWND {
     unsafe { std::mem::zeroed() }
 }
 
@@ -83,15 +81,11 @@ fn no_hinstance() -> HINSTANCE {
     unsafe { std::mem::zeroed() }
 }
 
-fn no_hmenu() -> HMENU {
+pub(crate) fn no_hmenu() -> HMENU {
     unsafe { std::mem::zeroed() }
 }
 
-fn no_hbrush() -> HBRUSH {
-    unsafe { std::mem::zeroed() }
-}
-
-fn is_null(handle: *mut c_void) -> bool {
+pub(crate) fn is_null(handle: *mut c_void) -> bool {
     handle.is_null()
 }
 
@@ -102,13 +96,13 @@ struct Geo {
     dpi: u32,
 }
 
-struct App {
-    host: HWND,
-    widget: HWND,
-    hinst: HINSTANCE,
-    cfg: Config,
-    shared: Arc<Shared>,
-    net: Net,
+pub(crate) struct App {
+    pub(crate) host: HWND,
+    pub(crate) widget: HWND,
+    pub(crate) hinst: HINSTANCE,
+    pub(crate) cfg: Config,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) net: Net,
     dark: bool,
     dpi: u32,
     font: HFONT,
@@ -165,7 +159,7 @@ pub unsafe fn handoff_to_existing() -> bool {
     false
 }
 
-pub unsafe fn run(cfg: Config, shared: Arc<Shared>, net: Net) {
+pub unsafe fn run(cfg: Config, shared: Arc<Shared>, net: Net, first_run: bool) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     let hinst = GetModuleHandleW(null()) as HINSTANCE;
@@ -259,6 +253,12 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, net: Net) {
     SetTimer(host, TIMER_ID, TIMER_MS, null());
     SetTimer(host, TIMER_STATE, TIMER_STATE_MS, null());
 
+    // First start: choose the pair and paste the feed address where each choice
+    // shows its effect, instead of leaving the readout on a dash.
+    if first_run {
+        crate::ui::settings::open_settings(app);
+    }
+
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, no_hwnd(), 0, 0) > 0 {
         TranslateMessage(&msg);
@@ -323,6 +323,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         }
         WM_APP_MENU => {
             open_menu(p);
+            0
+        }
+        WM_APP_SETTINGS => {
+            crate::ui::settings::open_settings(p);
             0
         }
         WM_DISPLAYCHANGE => {
@@ -799,12 +803,6 @@ unsafe fn make_font_with(dpi: u32, quality: u32, weight: i32, face_name: &str) -
     )
 }
 
-/// The token dialog draws on an opaque panel, so it gets ClearType. It is a normal
-/// Win32 panel rather than taskbar text, so it keeps the plain system face.
-unsafe fn make_font(dpi: u32) -> HFONT {
-    make_font_with(dpi, CLEARTYPE_QUALITY, FW_NORMAL as i32, "Segoe UI")
-}
-
 /// The face and weight the taskbar sets its own date and time in.
 ///
 /// Windows 11 draws taskbar text in Segoe UI Variable Text, and the clock's date is
@@ -818,7 +816,7 @@ const WIDGET_FACE: &str = "Segoe UI Variable Text";
 ///
 /// It is drawn into a transparent surface, where ClearType's coloured subpixels
 /// would fringe against nothing, so it is smoothed in grayscale instead.
-unsafe fn make_widget_font(dpi: u32) -> HFONT {
+pub(crate) unsafe fn make_widget_font(dpi: u32) -> HFONT {
     make_font_with(dpi, ANTIALIASED_QUALITY, FW_NORMAL as i32, WIDGET_FACE)
 }
 
@@ -1232,424 +1230,9 @@ unsafe fn on_dpi(p: *mut App, wparam: WPARAM) {
     relayout(a);
 }
 
-struct Prompt {
-    label: HWND,
-    edit: HWND,
-    save: HWND,
-    cancel: HWND,
-    font: HFONT,
-    /// The dark fill, or null when the dialog is light.
-    brush: HBRUSH,
-    dpi: u32,
-    text: Vec<u16>,
-    answer: Option<String>,
-}
-
-/// Design pixels to device pixels, rounded: every box in the dialog is written in
-/// the 96 dpi numbers it was drawn with and scaled from there.
-fn scaled(value: i32, dpi: u32) -> i32 {
-    (value * dpi as i32 + 48) / 96
-}
-
-unsafe fn place(control: HWND, x: i32, y: i32, width: i32, height: i32) {
-    SetWindowPos(
-        control,
-        no_hwnd(),
-        x,
-        y,
-        width,
-        height,
-        SWP_NOZORDER | SWP_NOACTIVATE,
-    );
-}
-
-/// Lay the dialog out for its own DPI. The label's height is what its own font needs
-/// at the dialog's own width, measured before anything is drawn, and the window then
-/// grows to the client area the controls ask for: text cannot be cut off at a scale
-/// the fixed 480x264 box was never sized for.
-unsafe fn layout_prompt(hwnd: HWND, state: &Prompt) {
-    let dpi = state.dpi;
-    let margin = scaled(16, dpi);
-    let gap = scaled(8, dpi);
-    let width = scaled(472, dpi);
-    let text_width = width - margin * 2;
-
-    let mut text_rect = RECT {
-        left: 0,
-        top: 0,
-        right: text_width,
-        bottom: 0,
-    };
-    let dc = GetDC(hwnd);
-    if !is_null(dc) {
-        let previous = SelectObject(dc, state.font as HGDIOBJ);
-        DrawTextW(
-            dc,
-            state.text.as_ptr(),
-            -1,
-            &mut text_rect,
-            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-        SelectObject(dc, previous);
-        ReleaseDC(hwnd, dc);
-    }
-    let text_height = (text_rect.bottom - text_rect.top).max(scaled(16, dpi));
-
-    let label_y = scaled(12, dpi);
-    let edit_y = label_y + text_height + gap;
-    let edit_height = scaled(26, dpi);
-    let button_y = if is_null(state.edit) {
-        label_y + text_height + scaled(16, dpi)
-    } else {
-        edit_y + edit_height + scaled(16, dpi)
-    };
-    let button_width = scaled(80, dpi);
-    let button_height = scaled(28, dpi);
-
-    place(state.label, margin, label_y, text_width, text_height);
-    if !is_null(state.edit) {
-        place(state.edit, margin, edit_y, text_width, edit_height);
-    }
-    let cancel_x = width - margin - button_width;
-    if is_null(state.cancel) {
-        place(state.save, cancel_x, button_y, button_width, button_height);
-    } else {
-        place(state.cancel, cancel_x, button_y, button_width, button_height);
-        place(
-            state.save,
-            cancel_x - gap - button_width,
-            button_y,
-            button_width,
-            button_height,
-        );
-    }
-
-    // The caption and border belong to the window, not the client area: ask this
-    // window how much it adds at this scale rather than guessing a frame size.
-    let mut client: RECT = std::mem::zeroed();
-    let mut window: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut client);
-    GetWindowRect(hwnd, &mut window);
-    let frame_w = (window.right - window.left) - (client.right - client.left);
-    let frame_h = (window.bottom - window.top) - (client.bottom - client.top);
-    let client_height = button_y + button_height + margin;
-    SetWindowPos(
-        hwnd,
-        no_hwnd(),
-        0,
-        0,
-        width + frame_w,
-        client_height + frame_h,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-    );
-}
-
-unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_COMMAND => {
-            let id = w & 0xffff;
-            if id == IDOK {
-                let state = PROMPT.load(Ordering::Relaxed);
-                if !state.is_null() && !is_null((*state).edit) {
-                    let mut buffer = vec![0u16; 2048];
-                    let length = SendMessageW(
-                        (*state).edit,
-                        WM_GETTEXT,
-                        buffer.len(),
-                        buffer.as_mut_ptr() as isize,
-                    ) as usize;
-                    buffer.truncate(length.min(buffer.len()));
-                    (*state).answer = Some(String::from_utf16_lossy(&buffer).trim().to_string());
-                }
-                DestroyWindow(hwnd);
-            } else if id == IDCANCEL {
-                DestroyWindow(hwnd);
-            }
-            0
-        }
-        WM_ERASEBKGND => {
-            let state = PROMPT.load(Ordering::Relaxed);
-            if state.is_null() || is_null((*state).brush) {
-                return DefWindowProcW(hwnd, msg, w, l);
-            }
-            let mut rect: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rect);
-            FillRect(w as HDC, &rect, (*state).brush);
-            1
-        }
-        // The label and the field ask their parent for their colours; without
-        // these they stay black on the dark fill.
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
-            let state = PROMPT.load(Ordering::Relaxed);
-            if state.is_null() || is_null((*state).brush) {
-                return DefWindowProcW(hwnd, msg, w, l);
-            }
-            let dc = w as HDC;
-            SetTextColor(dc, rgb(240, 240, 240));
-            SetBkColor(dc, rgb(44, 44, 44));
-            (*state).brush as LRESULT
-        }
-        WM_DPICHANGED => {
-            // Dragged onto a monitor at another scale: rebuild the font and the boxes
-            // for it instead of keeping the sizes measured at the old DPI.
-            let dpi = (w & 0xffff) as u32;
-            let state = PROMPT.load(Ordering::Relaxed);
-            if !state.is_null() && dpi != 0 && dpi != (*state).dpi {
-                (*state).dpi = dpi;
-                let previous = (*state).font;
-                (*state).font = make_font(dpi);
-                for control in [
-                    (*state).label,
-                    (*state).edit,
-                    (*state).save,
-                    (*state).cancel,
-                ] {
-                    SendMessageW(control, WM_SETFONT, (*state).font as usize, 1);
-                }
-                if !is_null(previous) {
-                    DeleteObject(previous as HGDIOBJ);
-                }
-                layout_prompt(hwnd, &*state);
-            }
-            0
-        }
-        WM_CLOSE => {
-            DestroyWindow(hwnd);
-            0
-        }
-        _ => DefWindowProcW(hwnd, msg, w, l),
-    }
-}
-
-/// What the feed address dialog says.
-const FEED_PROMPT: &str = concat!(
-    "Paste the full address of your rate feed, with the key in it.\n\n",
-    "It looks like\n",
-    "https://exchange-tray-feed.your-name.workers.dev/v1/YOUR_KEY/rate\n\n",
-    "The app connects to it and waits: it changes the number only when the feed\n",
-    "says the rate changed. The key is a secret, so keep it to yourself.\n\n",
-    "Leave the box empty to keep the address that is already set.",
-);
-
-/// A small window with a title, some text and one button, and a field when
-/// `field` is set. Returns the trimmed text (empty means "remove the token") or
-/// None when cancelled.
-unsafe fn prompt(p: *mut App, title: &str, text: &str, field: bool) -> Option<String> {
-    let class = widget::wide(PROMPT_CLASS);
-    let mut wc: WNDCLASSW = std::mem::zeroed();
-    wc.lpfnWndProc = Some(prompt_proc);
-    wc.hInstance = (*p).hinst;
-    wc.hbrBackground = COLOR_BTNFACE_BRUSH;
-    wc.lpszClassName = class.as_ptr();
-    RegisterClassW(&wc);
-
-    let title = widget::wide(title);
-    // Placeholder size, hidden: layout_prompt measures the label and sets the real one.
-    let hwnd = CreateWindowExW(
-        0,
-        class.as_ptr(),
-        title.as_ptr(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        0,
-        0,
-        480,
-        264,
-        (*p).host,
-        no_hmenu(),
-        (*p).hinst,
-        null(),
-    );
-    if is_null(hwnd) {
-        return None;
-    }
-
-    // The window carries the app's own icon, the one the exe file shows.
-    let big = app_icon(GetSystemMetrics(SM_CXICON));
-    let small = app_icon(GetSystemMetrics(SM_CXSMICON));
-    if !is_null(big) {
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
-    }
-    if !is_null(small) {
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
-    }
-
-    // Everything is sized from the dialog's own DPI and font, so 100 %, 125 %, 150 %
-    // and any other scale get boxes measured for the text they hold.
-    let dpi = match GetDpiForWindow(hwnd) {
-        0 => 96,
-        found => found,
-    };
-    let font = make_font(dpi);
-
-    // A dark dialog paints its own fill and text; the system colours stay light.
-    let dark = !system_is_light();
-    let brush = if dark {
-        CreateSolidBrush(rgb(44, 44, 44))
-    } else {
-        no_hbrush()
-    };
-
-    let label = widget::wide(text);
-    let static_class = widget::wide("STATIC");
-    let edit_class = widget::wide("EDIT");
-    let button_class = widget::wide("BUTTON");
-
-    let label_box = CreateWindowExW(
-        0,
-        static_class.as_ptr(),
-        label.as_ptr(),
-        WS_CHILD | WS_VISIBLE,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        no_hmenu(),
-        (*p).hinst,
-        null(),
-    );
-    let edit = if field {
-        CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            edit_class.as_ptr(),
-            null(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            no_hmenu(),
-            (*p).hinst,
-            null(),
-        )
-    } else {
-        no_hwnd()
-    };
-    let save = widget::wide(if field { "Save" } else { "OK" });
-    let save_box = CreateWindowExW(
-        0,
-        button_class.as_ptr(),
-        save.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        IDOK as HMENU,
-        (*p).hinst,
-        null(),
-    );
-    let cancel = widget::wide("Cancel");
-    let cancel_box = if field {
-        CreateWindowExW(
-            0,
-            button_class.as_ptr(),
-            cancel.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            IDCANCEL as HMENU,
-            (*p).hinst,
-            null(),
-        )
-    } else {
-        no_hwnd()
-    };
-
-    // The controls draw in the font their boxes were measured with; a system default
-    // would stay at 96 dpi beside DPI-scaled text.
-    for control in [label_box, edit, save_box, cancel_box] {
-        if !is_null(control) {
-            SendMessageW(control, WM_SETFONT, font as usize, 1);
-        }
-    }
-
-    let state = Box::new(Prompt {
-        label: label_box,
-        edit,
-        save: save_box,
-        cancel: cancel_box,
-        font,
-        brush,
-        dpi,
-        text: label,
-        answer: None,
-    });
-    layout_prompt(hwnd, &state);
-
-    // Centred once its size is known: the height follows the wrapped label.
-    let mut window: RECT = std::mem::zeroed();
-    if GetWindowRect(hwnd, &mut window) != 0 {
-        let x = (GetSystemMetrics(SM_CXSCREEN) - (window.right - window.left)).max(0) / 2;
-        let y = (GetSystemMetrics(SM_CYSCREEN) - (window.bottom - window.top)).max(0) / 2;
-        SetWindowPos(
-            hwnd,
-            no_hwnd(),
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-
-    PROMPT.store(Box::into_raw(state), Ordering::Relaxed);
-    if !is_null(brush) {
-        darken_window(hwnd);
-        dark_caption(hwnd);
-    }
-
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    SetForegroundWindow(hwnd);
-    if !is_null(edit) {
-        SetFocus(edit);
-    }
-
-    let mut msg: MSG = std::mem::zeroed();
-    while IsWindow(hwnd) != 0 && GetMessageW(&mut msg, no_hwnd(), 0, 0) > 0 {
-        if IsDialogMessageW(hwnd, &mut msg) == 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    if !is_null(big) {
-        DestroyIcon(big);
-    }
-    if !is_null(small) {
-        DestroyIcon(small);
-    }
-
-    let raw = PROMPT.swap(std::ptr::null_mut(), Ordering::Relaxed);
-    if raw.is_null() {
-        if !is_null(font) {
-            DeleteObject(font as HGDIOBJ);
-        }
-        if !is_null(brush) {
-            DeleteObject(brush as HGDIOBJ);
-        }
-        None
-    } else {
-        let state = Box::from_raw(raw);
-        // The font may have been replaced by a WM_DPICHANGED, so free what is held now.
-        if !is_null(state.font) {
-            DeleteObject(state.font as HGDIOBJ);
-        }
-        if !is_null(state.brush) {
-            DeleteObject(state.brush as HGDIOBJ);
-        }
-        state.answer.clone()
-    }
-}
-
 /// A window with a title, some text and one button, in the app's own theme.
 unsafe fn notice(p: *mut App, title: &str, text: &str) {
-    let _ = prompt(p, title, text, false);
+    let _ = crate::ui::prompt::prompt(p, title, text, false);
 }
 
 unsafe fn on_tray(p: *mut App, event: u32) {
@@ -1659,39 +1242,43 @@ unsafe fn on_tray(p: *mut App, event: u32) {
     }
 }
 
-/// One From or To menu: the pair and the majors at the top, the rest of the
-/// list one level down, so neither a long Wise list nor a file edit is needed
-/// to change the pair.
-unsafe fn code_menu(codes: &[String], head: usize, current: &str, first_id: usize) -> HMENU {
+/// One From or To menu for the tray: every currency in one list, the pair and
+/// the majors first. Windows scrolls a menu that is taller than the screen.
+/// `blocked` is the other side's code, greyed out.
+unsafe fn code_menu(
+    codes: &[String],
+    current: &str,
+    first_id: usize,
+    blocked: Option<&str>,
+) -> HMENU {
     let menu = CreatePopupMenu();
     if is_null(menu) {
         return menu;
     }
-    for (index, code) in codes.iter().take(head).enumerate() {
-        add_code(menu, code, index, current, first_id);
-    }
-    if head < codes.len() {
-        let more = CreatePopupMenu();
-        if !is_null(more) {
-            for (index, code) in codes.iter().enumerate().skip(head) {
-                add_code(more, code, index, current, first_id);
-            }
-            let label = widget::wide("More currencies");
-            AppendMenuW(menu, MF_POPUP, more as usize, label.as_ptr());
-        }
+    for (index, code) in codes.iter().enumerate() {
+        add_code(menu, code, index, current, first_id, blocked);
     }
     menu
 }
 
 /// One currency row. The id follows the position in the whole list, so the
 /// second menu needs no table of its own.
-unsafe fn add_code(parent: HMENU, code: &str, index: usize, current: &str, first_id: usize) {
+unsafe fn add_code(
+    parent: HMENU,
+    code: &str,
+    index: usize,
+    current: &str,
+    first_id: usize,
+    blocked: Option<&str>,
+) {
     let label = widget::wide(code);
-    let flags = if current == code {
-        MF_STRING | MF_CHECKED
-    } else {
-        MF_STRING
-    };
+    let mut flags = MF_STRING;
+    if current == code {
+        flags |= MF_CHECKED;
+    }
+    if blocked == Some(code) {
+        flags |= MF_GRAYED;
+    }
     AppendMenuW(parent, flags, first_id + index, label.as_ptr());
 }
 
@@ -1735,7 +1322,7 @@ unsafe fn watch_session(hwnd: HWND) {
 ///
 /// dwmapi is not in the GNU import libraries this project links against, so the
 /// one call needed is looked up in the DLL.
-unsafe fn dark_caption(hwnd: HWND) {
+pub(crate) unsafe fn dark_caption(hwnd: HWND) {
     let name = widget::wide("dwmapi.dll");
     let lib = GetModuleHandleW(name.as_ptr());
     let lib = if lib.is_null() {
@@ -1767,7 +1354,7 @@ unsafe fn dark_caption(hwnd: HWND) {
 /// per-window flag, set by an entry point exported by ordinal, and the class is
 /// then asked for its dark variant. Controls keep a theme of their own, so each
 /// one is done in turn.
-unsafe fn darken_window(hwnd: HWND) {
+pub(crate) unsafe fn darken_window(hwnd: HWND) {
     let lib = uxtheme();
     if lib.is_null() {
         return;
@@ -1777,20 +1364,78 @@ unsafe fn darken_window(hwnd: HWND) {
     if allow.is_null() || theme.is_null() {
         return;
     }
-    darken_tree(hwnd, allow, theme);
-}
-
-unsafe fn darken_tree(hwnd: HWND, allow: FARPROC, theme: FARPROC) {
-    let flag: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(allow);
-    flag(hwnd, 1);
-    let dark = widget::wide("DarkMode_Explorer");
-    let set: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 = std::mem::transmute(theme);
-    set(hwnd, dark.as_ptr(), null());
+    // The window itself keeps the default theme, and no dark flag: a top-level
+    // window with either hands its theme to the menus it owns, and those come up
+    // light. Only the controls need the dark theme.
     let mut child = GetWindow(hwnd, GW_CHILD);
     while !child.is_null() {
         darken_tree(child, allow, theme);
         child = GetWindow(child, GW_HWNDNEXT);
     }
+}
+
+unsafe fn darken_tree(hwnd: HWND, allow: FARPROC, theme: FARPROC) {
+    let flag: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(allow);
+    let set: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 = std::mem::transmute(theme);
+    // A control looks its dark colours up under the name its own class asks
+    // for. One name for every class left boxes and buttons in their light
+    // colours on a dark fill.
+    let mut class = [0u16; 64];
+    let length = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..length.min(class.len())]);
+    if class.eq_ignore_ascii_case("Button") {
+        // Push buttons, check boxes and radio buttons take the dark look from
+        // the Explorer theme on a current Windows 11. A radio button left on
+        // the empty theme draws the old square, grey circle; the themed one
+        // draws the round accent dot the rest of Windows uses.
+        let style = GetWindowLongW(hwnd, GWL_STYLE) & 0x0f;
+        let dark = matches!(style, 0 | 1 | 3 | 4 | 5 | 6 | 9);
+        let name = widget::wide(if dark { "DarkMode_Explorer" } else { "" });
+        let second = if dark { null() } else { name.as_ptr() };
+        set(hwnd, name.as_ptr(), second);
+    } else if class.eq_ignore_ascii_case("ComboBox") || class.eq_ignore_ascii_case("Edit") {
+        let name = widget::wide("DarkMode_CFD");
+        set(hwnd, name.as_ptr(), null());
+    } else {
+        let name = widget::wide("DarkMode_Explorer");
+        set(hwnd, name.as_ptr(), null());
+    }
+    flag(hwnd, 1);
+    SendMessageW(hwnd, WM_THEMECHANGED, 0, 0);
+    let mut child = GetWindow(hwnd, GW_CHILD);
+    while !child.is_null() {
+        darken_tree(child, allow, theme);
+        child = GetWindow(child, GW_HWNDNEXT);
+    }
+}
+
+/// Round the corners of a window on Windows 11. On an older Windows the call
+/// fails and the window keeps its square frame.
+pub(crate) unsafe fn rounded_corners(hwnd: HWND) {
+    let name = widget::wide("dwmapi.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr());
+    if proc.is_null() {
+        return;
+    }
+    let call: unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32 =
+        std::mem::transmute(proc);
+    // DWMWCP_ROUND: the rounded corners of every Windows 11 window.
+    let round: i32 = 2;
+    call(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &round as *const i32 as *const c_void,
+        4,
+    );
 }
 
 /// Tell the theme engine whether the app's menus are dark.
@@ -1856,21 +1501,21 @@ unsafe fn open_menu(p: *mut App) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status_row.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    // The pair in use and the majors first, then the rest one level down, so
-    // neither a long Wise list nor a file edit is needed to change the pair.
-    let (codes, head) = (*p).shared.codes();
+    // The pair in use and the majors first, then everything Wise trades, in one
+    // scrolling list: no second level to open.
+    let codes = (*p).shared.codes();
     (*p).menu_codes = codes.clone();
 
-    let froms = code_menu(&codes, head, &cfg.from, ID_FROM_FIRST);
+    let froms = code_menu(&codes, &cfg.from, ID_FROM_FIRST, None);
     let from_label = widget::wide(&format!("From: {}", cfg.from));
     AppendMenuW(menu, MF_POPUP, froms as usize, from_label.as_ptr());
 
-    let tos = code_menu(&codes, head, &cfg.to, ID_TO_FIRST);
+    let tos = code_menu(&codes, &cfg.to, ID_TO_FIRST, None);
     let to_label = widget::wide(&format!("To: {}", cfg.to));
     AppendMenuW(menu, MF_POPUP, tos as usize, to_label.as_ptr());
 
-    let feed_url = widget::wide("Rate feed address...");
-    AppendMenuW(menu, MF_STRING, ID_FEED_URL, feed_url.as_ptr());
+    let settings = widget::wide("Settings...");
+    AppendMenuW(menu, MF_STRING, ID_SETTINGS, settings.as_ptr());
 
     // The page the feed serves, built from the same address: the watched pairs
     // and the time of the last check, so the cron can be checked without the
@@ -1883,18 +1528,8 @@ unsafe fn open_menu(p: *mut App) {
     };
     AppendMenuW(menu, status_flags, ID_FEED_STATUS, status_page.as_ptr());
 
-    let signs = widget::wide("Show currency signs");
-    let signs_flags = if cfg.symbols {
-        MF_STRING | MF_CHECKED
-    } else {
-        MF_STRING
-    };
-    AppendMenuW(menu, signs_flags, ID_SYMBOLS, signs.as_ptr());
-
     let copy = widget::wide(&format!("Copy {}/{}", cfg.from, cfg.to));
     AppendMenuW(menu, MF_STRING, ID_COPY, copy.as_ptr());
-    let config = widget::wide("Open config.toml");
-    AppendMenuW(menu, MF_STRING, ID_CONFIG, config.as_ptr());
     let startup = widget::wide("Start with Windows");
     let startup_flags = if autostart_enabled() {
         MF_STRING | MF_CHECKED
@@ -1929,7 +1564,7 @@ unsafe fn open_menu(p: *mut App) {
 /// The worker's state version is what tells the readout its text is out of date,
 /// so every settings change goes through `set_config` rather than clearing the
 /// render cache from each menu branch.
-unsafe fn settings_changed(a: &mut App) {
+pub(crate) unsafe fn settings_changed(a: &mut App) {
     a.cfg.save();
     a.shared.set_config(a.cfg.clone());
     a.geo = None;
@@ -1967,12 +1602,6 @@ unsafe fn on_command(p: *mut App, id: usize) {
             a.net.poke();
             settings_changed(a);
         }
-        ID_SYMBOLS => {
-            let a = &mut *p;
-            a.cfg.symbols = !a.cfg.symbols;
-            // A sign is not the width of a code, so measure the line again.
-            settings_changed(a);
-        }
         ID_COPY => {
             let text = {
                 let a = &mut *p;
@@ -1980,31 +1609,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
             };
             copy_text(&text);
         }
-        ID_CONFIG => {
-            let operation = widget::wide("open");
-            let file = widget::wide(&Config::path().display().to_string());
-            ShellExecuteW(
-                no_hwnd(),
-                operation.as_ptr(),
-                file.as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-        }
-        ID_FEED_URL => {
-            let Some(url) = prompt(p, "Rate feed address", FEED_PROMPT, true) else {
-                return;
-            };
-            if url.is_empty() {
-                return;
-            }
-            let a = &mut *p;
-            a.cfg.feed_url = url;
-            a.shared.forget_prev();
-            a.net.poke();
-            settings_changed(a);
-        }
+        ID_SETTINGS => crate::ui::settings::open_settings(p),
         ID_FEED_STATUS => {
             // The feed address already holds the key, so the page needs no more.
             match status_url(&(*p).cfg.feed_url) {
@@ -2044,7 +1649,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
     }
 }
 
-unsafe fn system_is_light() -> bool {
+pub(crate) unsafe fn system_is_light() -> bool {
     let key = widget::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     let value = widget::wide("SystemUsesLightTheme");
     let mut data: u32 = 1;
@@ -2065,7 +1670,7 @@ unsafe fn system_is_light() -> bool {
     }
 }
 
-unsafe fn autostart_enabled() -> bool {
+pub(crate) unsafe fn autostart_enabled() -> bool {
     let key = widget::wide(RUN_KEY);
     let name = widget::wide(RUN_NAME);
     let mut buffer = [0u16; 1024];
@@ -2082,7 +1687,7 @@ unsafe fn autostart_enabled() -> bool {
     status == 0 && size > 2
 }
 
-unsafe fn set_autostart(enabled: bool) {
+pub(crate) unsafe fn set_autostart(enabled: bool) {
     let key = widget::wide(RUN_KEY);
     let name = widget::wide(RUN_NAME);
     if enabled {

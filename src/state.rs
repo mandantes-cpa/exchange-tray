@@ -216,10 +216,9 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).link
     }
 
-    /// The menu's currency list: the pair in use and the majors at the top, then
-    /// everything Wise trades, alphabetically. The second value is where the head
-    /// ends, so the menu can keep the rest behind one row.
-    pub fn codes(&self) -> (Vec<String>, usize) {
+    /// The currency list: the pair in use and the majors at the top, then
+    /// everything Wise trades, alphabetically.
+    pub fn codes(&self) -> Vec<String> {
         let cfg = self.config();
         let mut head: Vec<String> = Vec::with_capacity(2 + MAJORS.len());
         for code in std::iter::once(cfg.from.clone())
@@ -230,8 +229,6 @@ impl Shared {
                 head.push(code);
             }
         }
-        let head_len = head.len();
-
         let mut rest = self
             .inner
             .lock()
@@ -241,7 +238,7 @@ impl Shared {
         rest.sort();
         rest.retain(|code| !head.contains(code));
         head.extend(rest);
-        (head, head_len)
+        head
     }
 
     /// Whether there is a rate for the pair on screen.
@@ -348,6 +345,34 @@ impl Shared {
             full_error.as_deref(),
         );
         Display { line, tooltip }
+    }
+
+    /// The readout as `cfg` would draw it, for the settings window's preview.
+    ///
+    /// A pair with no rate yet borrows the last rate on screen, or a plain
+    /// sample when there is none, so a change of label or decimals is visible
+    /// before it is saved. No stale mark: the preview shows the shape only.
+    pub fn preview(&self, cfg: &Config) -> String {
+        let (value, previous, _stamp) = self.quote_for(cfg);
+        let rate = value.or_else(|| {
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .quote
+                .as_ref()
+                .map(|quote| quote.rate)
+        });
+        display::line(
+            &cfg.from,
+            &cfg.to,
+            rate.or(Some(1.0)),
+            previous,
+            cfg.decimals,
+            cfg.show_pair,
+            cfg.symbols,
+            cfg.show_trend,
+            false,
+        )
     }
 }
 
@@ -525,9 +550,8 @@ mod tests {
             None,
             vec!["PHP".to_string(), "EUR".to_string(), "AUD".to_string(), "USD".to_string()],
         );
-        let (codes, head) = shared.codes();
+        let codes = shared.codes();
         assert_eq!(&codes[..2], &["USD", "PHP"]);
-        assert_eq!(head, 12);
         assert_eq!(codes.iter().filter(|code| *code == "USD").count(), 1);
         assert!(codes.contains(&"AUD".to_string()));
     }
@@ -557,6 +581,22 @@ mod tests {
         assert_eq!(shared.version.load(Ordering::Relaxed), before);
         shared.set_error(Some("cannot connect".to_string()));
         assert_eq!(shared.version.load(Ordering::Relaxed), before + 1);
+    }
+
+    #[test]
+    fn the_preview_shows_the_label_and_decimals_chosen() {
+        let shared = shared(None);
+        let mut cfg = Config::default();
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.00");
+
+        cfg.decimals = 4;
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.0000", "the sample takes the decimals");
+
+        cfg.set_label(crate::config::Label::Code);
+        assert_eq!(shared.preview(&cfg), "PHP 1.0000");
+
+        cfg.set_label(crate::config::Label::Signs);
+        assert_eq!(shared.preview(&cfg), "$/₱ 1.0000");
     }
 
     #[test]

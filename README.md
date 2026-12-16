@@ -68,8 +68,9 @@ replace it with a newer download.
 
 1. Deploy the feed once, following its README. It ends with an address like
    `https://exchange-tray-feed.your-name.workers.dev/v1/YOUR_KEY/rate`.
-2. Right-click the tray icon, or click the readout, and choose **Rate feed address...**.
-3. Paste the address and press **Save**. The readout fills in as soon as the feed answers.
+2. Right-click the tray icon, or click the readout, and choose **Settings...**.
+3. Paste the address in **Rate feed address**, press **Test** to check it, then **Save**. The
+   readout fills in as soon as the feed answers.
 
 The same address also lives in `%APPDATA%\ExchangeTray\config.toml` as `feed_url`, if you prefer to
 paste it there.
@@ -80,14 +81,27 @@ paste it there.
 | --- | --- |
 | **Refresh now** | Connects again, which makes the feed answer with the current rate at once. |
 | **Swap to PHP/USD** | Flips the two currencies around. |
-| **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the list; **More currencies** holds the rest. |
+| **From: USD** / **To: PHP** | Chooses the two currencies. The pair in use and the common ones are at the top of the scrolling list. |
 | **Feed: live · changed 5 min ago** | A grey line that says where the connection stands and how long ago the rate last changed. |
-| **Rate feed address...** | Sets the address of your rate feed. |
+| **Settings...** | Opens the settings window: the pair, the label, the decimals, the arrow, the rate feed address and Start with Windows. |
 | **Feed status in browser** | Opens the feed's status page: the watched pairs and the time of the last check. |
-| **Show currency signs** | `$/₱ 64.09` instead of `USD/PHP 64.09`. |
 | **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
 | **Start with Windows** | Starts the app automatically when you sign in. |
 | **About** / **Exit** | Shows the version and where the number comes from, or closes the app. |
+
+**Settings** opens one window with every setting:
+
+- **The preview** shows the readout as the taskbar will draw it, so each change is visible before
+  you save.
+- **From** and **To** pick the currencies. Type a code, a currency or a country to find one.
+- **Label** picks `PHP` (Code), `USD/PHP` (Pair) or `$/₱` (Signs).
+- **Decimals** (`-` / `+`, 0 to 8) picks how many places the number shows.
+- **Show up/down arrow** turns the trend arrow on or off.
+- **Rate feed address** holds the address of your feed; **Test** tries it and says whether the key
+  was accepted.
+- **Start with Windows** starts the app when you sign in.
+
+**Save** keeps the changes; **Cancel** leaves the settings as they were.
 
 **Hover over the readout** to see the rate, when Wise made the quote, whether the connection is live,
 and any problem that needs your attention.
@@ -111,8 +125,10 @@ joins the number, and the next message takes it away.
 waiting timers, so the number does not flicker grey in the moment before the new link answers. A
 number that was current before the sleep is still current after it, until the feed says otherwise.
 
-**On first start** the app picks the currencies for your Windows region. A machine set to the
-Philippines starts with USD → PHP, for example. You can change it any time from the menu.
+**On first start** the app picks the currencies for your Windows region, opens the settings window
+with that pair filled in, and puts the cursor in the feed address box. A machine set to the
+Philippines starts with USD → PHP, for example. You can change the pair at any time from the menu
+or the settings window.
 
 ## Where the numbers come from
 
@@ -125,7 +141,8 @@ Exchange Tray is not affiliated with Wise. Wise's public feed may change or stop
 
 ## Change the settings by hand (optional)
 
-Everything can be changed from the menu. If you prefer, the settings also live in a text file:
+Everything can be changed in the settings window. If you prefer, the settings also live in a text
+file:
 
 `%APPDATA%\ExchangeTray\config.toml`
 
