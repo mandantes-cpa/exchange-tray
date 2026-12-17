@@ -245,24 +245,29 @@ impl Canvas {
         }
     }
 
-    /// Stroke a connected line with smooth edges and rounded ends. Every pixel
-    /// takes the coverage of the nearest segment, so a joint does not double
-    /// blend the colour.
-    pub unsafe fn stroke_polyline(
+    /// Stroke one or more line segments with smooth edges and rounded ends.
+    /// Every pixel takes the highest coverage of any segment, so joints and
+    /// branches do not double blend the colour. Use this for an icon made from
+    /// separate strokes, such as an arrow with two barbs.
+    pub unsafe fn stroke_segments(
         &mut self,
-        points: &[(f32, f32)],
+        segments: &[((f32, f32), (f32, f32))],
         thickness: f32,
         color: COLORREF,
     ) {
-        if points.len() < 2 {
+        if segments.is_empty() {
             return;
         }
         let half = (thickness * 0.5).max(0.5);
         let reach = half + 1.0;
-        let min_x = points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
-        let max_x = points.iter().map(|p| p.0).fold(f32::MIN, f32::max);
-        let min_y = points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-        let max_y = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let (mut min_x, mut max_x, mut min_y, mut max_y) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for &((ax, ay), (bx, by)) in segments {
+            min_x = min_x.min(ax).min(bx);
+            max_x = max_x.max(ax).max(bx);
+            min_y = min_y.min(ay).min(by);
+            max_y = max_y.max(ay).max(by);
+        }
         let left = ((min_x - reach).floor() as i32).max(self.origin.left);
         let top = ((min_y - reach).floor() as i32).max(self.origin.top);
         let right = ((max_x + reach).ceil() as i32).min(self.origin.left + self.width);
@@ -272,9 +277,7 @@ impl Canvas {
                 let px = x as f32 + 0.5;
                 let py = y as f32 + 0.5;
                 let mut nearest = f32::MAX;
-                for pair in points.windows(2) {
-                    let (ax, ay) = pair[0];
-                    let (bx, by) = pair[1];
+                for &((ax, ay), (bx, by)) in segments {
                     let dx = bx - ax;
                     let dy = by - ay;
                     let length = dx * dx + dy * dy;
@@ -294,6 +297,23 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Stroke a connected line with smooth edges and rounded ends.
+    pub unsafe fn stroke_polyline(
+        &mut self,
+        points: &[(f32, f32)],
+        thickness: f32,
+        color: COLORREF,
+    ) {
+        if points.len() < 2 {
+            return;
+        }
+        let segments: Vec<((f32, f32), (f32, f32))> = points
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .collect();
+        self.stroke_segments(&segments, thickness, color);
     }
 
     /// Fill a circle inscribed in `rect` with smooth edges.
@@ -330,6 +350,253 @@ impl Drop for Canvas {
             DeleteDC(self.dc);
         }
     }
+}
+
+/// Locate the trend arrow at the end of a readout. A stale mark may follow it,
+/// so skip that when looking for the arrow.
+pub fn arrow_at(text: &[u16]) -> Option<(usize, bool)> {
+    for (index, unit) in text.iter().enumerate().rev() {
+        match *unit {
+            0 | 0x00B7 => continue,
+            0x2197 => return Some((index, true)),
+            0x2198 => return Some((index, false)),
+            _ => return None,
+        }
+    }
+    None
+}
+
+unsafe fn text_extent(dc: HDC, text: &[u16], count: usize) -> i32 {
+    if dc.is_null() || count == 0 {
+        return 0;
+    }
+    let mut size: SIZE = std::mem::zeroed();
+    if GetTextExtentPoint32W(dc, text.as_ptr(), count as i32, &mut size) == 0 {
+        return 0;
+    }
+    size.cx
+}
+
+fn column_has_ink(pixels: &[u32], width: i32, height: i32, x: i32) -> bool {
+    (0..height).any(|y| pixels[(y * width + x) as usize] & 0xff != 0)
+}
+
+fn segment_distance(px: f32, py: f32, from: (f32, f32), to: (f32, f32)) -> f32 {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = dx * dx + dy * dy;
+    let t = if length == 0.0 {
+        0.0
+    } else {
+        (((px - from.0) * dx + (py - from.1) * dy) / length).clamp(0.0, 1.0)
+    };
+    let (cx, cy) = (from.0 + t * dx, from.1 + t * dy);
+    ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt()
+}
+
+/// How much ink one coverage pixel carries: the average of the three channels.
+/// GDI renders ClearType subpixels as the red, green and blue channels, so the
+/// average is the coverage a transparent or blended surface carries.
+fn coverage_ink(pixel: u32) -> u32 {
+    ((pixel & 0xff) + ((pixel >> 8) & 0xff) + ((pixel >> 16) & 0xff)) / 3
+}
+
+/// Replace the fallback trend glyph with the real tray arrow.
+///
+/// The widget font has no arrows, so U+2197 and U+2198 come from a fallback symbol
+/// font: at this size that is a small, thin mark dropped on the baseline while the
+/// digits are a full cap height tall, which reads as misaligned beside the number.
+/// The glyph is cleared from the surface and the arrow drawn into the same advance,
+/// sized and centred on the digits' own ink and at the stroke weight of the text.
+/// `align` is the alignment passed to DrawTextW, so the arrow sits in the same
+/// place whether the readout is centred in the tray or right-aligned in a preview.
+pub unsafe fn draw_trend_arrow(
+    dc: HDC,
+    pixels: &mut [u32],
+    width: i32,
+    height: i32,
+    text: &[u16],
+    at: usize,
+    rising: bool,
+    align: u32,
+) {
+    if width <= 0 || height <= 0 || at == 0 || text.len() < at + 2 {
+        return;
+    }
+    let total = text_extent(dc, text, text.len().saturating_sub(1));
+    let left = if align & DT_CENTER != 0 {
+        (width - total) / 2
+    } else if align & DT_RIGHT != 0 {
+        (width - total).max(0)
+    } else {
+        0
+    };
+    let advance = (
+        left + text_extent(dc, text, at),
+        left + text_extent(dc, text, at + 1),
+    );
+
+    // The glyph before the arrow is a digit, so its ink is the cap band the arrow
+    // has to sit in; a '/' in the pair descends below the baseline and would drag
+    // that band down, which is why only the last glyph is measured.
+    let mut edge = (advance.0 - 1).clamp(0, width - 1);
+    while edge > 0 && !column_has_ink(pixels, width, height, edge) {
+        edge -= 1;
+    }
+    let (mut top, mut bottom) = (height, -1);
+    for x in (edge - 2).max(0)..=edge {
+        for y in 0..height {
+            if coverage_ink(pixels[(y * width + x) as usize]) != 0 {
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    if bottom < 0 || top > bottom {
+        return;
+    }
+
+    // Clear the fallback glyph across the band it can reach. The stale mark that
+    // follows starts after this advance, so it is left alone.
+    let marked = text.get(at + 2).copied().unwrap_or(0) == 0x00B7;
+    let clear_from = (advance.0 - 2).clamp(0, width);
+    let clear_to = (advance.1 + if marked { 0 } else { 2 }).clamp(clear_from, width);
+    for y in (top - 3).max(0)..=(bottom + 3).min(height - 1) {
+        for x in clear_from..clear_to {
+            pixels[(y * width + x) as usize] = 0x0100_0000;
+        }
+    }
+
+    let cap = (bottom - top + 1) as f32;
+    let size = (cap * 0.86)
+        .round()
+        .max(5.0)
+        .min((advance.1 - advance.0) as f32 + 2.0);
+    let centre = ((top + bottom) as f32 + 1.0) / 2.0;
+    let x = (advance.0 + advance.1) as f32 / 2.0 - size / 2.0;
+    let y = centre - size / 2.0;
+    // Matched to the stems of the text beside it: a diagonal stroke reads lighter
+    // than an upright one at the same width.
+    let stroke = (cap * 0.21).clamp(1.4, 2.8);
+    let head = size * 0.45;
+    let (tail, tip) = if rising {
+        ((x, y + size), (x + size, y))
+    } else {
+        ((x, y), (x + size, y + size))
+    };
+    let barb = if rising { head } else { -head };
+    let segments = [
+        (tail, tip),
+        (tip, (tip.0 - head, tip.1)),
+        (tip, (tip.0, tip.1 + barb)),
+    ];
+
+    let half = stroke / 2.0;
+    let from_x = (x - 2.0).floor().max(0.0) as i32;
+    let to_x = (x + size + 2.0).ceil().min(width as f32) as i32;
+    let from_y = (y - 2.0).floor().max(0.0) as i32;
+    let to_y = (y + size + 2.0).ceil().min(height as f32) as i32;
+    for py in from_y..to_y {
+        for px in from_x..to_x {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let nearest = segments
+                .iter()
+                .map(|(from, to)| segment_distance(cx, cy, *from, *to))
+                .fold(f32::MAX, f32::min);
+            let coverage = (half + 0.5 - nearest).clamp(0.0, 1.0);
+            if coverage <= 0.0 {
+                continue;
+            }
+            let index = (py * width + px) as usize;
+            let shown = coverage_ink(pixels[index]) as f32 / 255.0;
+            pixels[index] = 0x0100_0000 | ((shown.max(coverage) * 255.0).round() as u32);
+        }
+    }
+}
+
+/// Draw a tray-style readout into `rect`, over a solid `background`.
+///
+/// Any preview of the tray label should use this path: it renders the text
+/// with the tray font, replaces the fallback trend glyph with the same arrow
+/// the real tray draws, and blends the result onto the card in one pass.
+/// `align` takes the horizontal DrawText flags (DT_CENTER or DT_RIGHT).
+pub unsafe fn draw_tray_label(
+    dc: HDC,
+    rect: RECT,
+    font: HFONT,
+    text: &str,
+    color: COLORREF,
+    background: COLORREF,
+    align: u32,
+) {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 || font.is_null() {
+        return;
+    }
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(
+        std::ptr::null_mut(),
+        &info,
+        DIB_RGB_COLORS,
+        &mut bits,
+        std::ptr::null_mut(),
+        0,
+    );
+    if dib.is_null() || bits.is_null() {
+        return;
+    }
+    let mem = CreateCompatibleDC(std::ptr::null_mut());
+    if mem.is_null() {
+        DeleteObject(dib as HGDIOBJ);
+        return;
+    }
+    let old = SelectObject(mem, dib as HGDIOBJ);
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (width * height) as usize);
+    for pixel in pixels.iter_mut() {
+        *pixel = 0x0100_0000;
+    }
+    let wide = widget::wide(text);
+    let old_font = SelectObject(mem, font as HGDIOBJ);
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, 0x00FF_FFFF);
+    let mut box_rect = r(0, 0, width, height);
+    DrawTextW(
+        mem,
+        wide.as_ptr(),
+        -1,
+        &mut box_rect,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align,
+    );
+    if let Some((at, rising)) = arrow_at(&wide) {
+        draw_trend_arrow(mem, pixels, width, height, &wide, at, rising, align);
+    }
+    SelectObject(mem, old_font);
+
+    let bg_r = background & 0xff;
+    let bg_g = (background >> 8) & 0xff;
+    let bg_b = (background >> 16) & 0xff;
+    let fg_r = color & 0xff;
+    let fg_g = (color >> 8) & 0xff;
+    let fg_b = (color >> 16) & 0xff;
+    for pixel in pixels.iter_mut() {
+        let a = coverage_ink(*pixel) as f32 / 255.0;
+        let mix = |fg: u32, bg: u32| (fg as f32 * a + bg as f32 * (1.0 - a)).round() as u32;
+        let rr = mix(fg_r, bg_r);
+        let gg = mix(fg_g, bg_g);
+        let bb = mix(fg_b, bg_b);
+        *pixel = 0xff00_0000 | (rr << 16) | (gg << 8) | bb;
+    }
+    BitBlt(dc, rect.left, rect.top, width, height, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(dib as HGDIOBJ);
+    DeleteDC(mem);
 }
 
 /// One line of text, vertically centred in `rect`, cut with an ellipsis when

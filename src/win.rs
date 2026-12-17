@@ -8,6 +8,7 @@ use crate::win32::*;
 use crate::config::Config;
 use crate::link::{status_url, Net, WM_APP_RATE};
 use crate::state::Shared;
+use crate::ui::gfx::{arrow_at, draw_trend_arrow};
 use crate::widget::{self, Placement};
 
 const HOST_CLASS: &str = "ExchangeTrayHost";
@@ -507,152 +508,6 @@ unsafe fn ensure_surface(a: &mut App, width: i32, height: i32) {
     a.mem_size = (width, height);
 }
 
-/// The trend arrow at the end of the line: where it is, and whether it points up.
-/// A stale mark is pushed after it, so look past that.
-fn arrow_at(text: &[u16]) -> Option<(usize, bool)> {
-    for (index, unit) in text.iter().enumerate().rev() {
-        match *unit {
-            0 | 0x00B7 => continue,
-            0x2197 => return Some((index, true)),
-            0x2198 => return Some((index, false)),
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// Width of the first `count` UTF-16 units of `text` in the DC's selected font.
-unsafe fn extent(dc: HDC, text: &[u16], count: usize) -> i32 {
-    if is_null(dc) || count == 0 {
-        return 0;
-    }
-    let mut size: SIZE = std::mem::zeroed();
-    if GetTextExtentPoint32W(dc, text.as_ptr(), count as i32, &mut size) == 0 {
-        return 0;
-    }
-    size.cx
-}
-
-fn column_has_ink(pixels: &[u32], width: i32, height: i32, x: i32) -> bool {
-    (0..height).any(|y| pixels[(y * width + x) as usize] & 0xff != 0)
-}
-
-/// Distance from a point to a line segment, which is all an antialiased stroke is.
-fn distance(px: f32, py: f32, from: (f32, f32), to: (f32, f32)) -> f32 {
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let length = dx * dx + dy * dy;
-    let t = if length == 0.0 {
-        0.0
-    } else {
-        (((px - from.0) * dx + (py - from.1) * dy) / length).clamp(0.0, 1.0)
-    };
-    let (cx, cy) = (from.0 + t * dx, from.1 + t * dy);
-    ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt()
-}
-
-/// Redraw the trend arrow over the glyph GDI painted.
-///
-/// The widget font has no arrows, so U+2197 and U+2198 come from a fallback symbol
-/// font: at this size that is a small, thin mark dropped on the baseline while the
-/// digits are a full cap height tall, which reads as misaligned beside the number.
-/// The glyph is cleared from the surface and the arrow drawn into the same advance,
-/// sized and centred on the digits' own ink and at the stroke weight of the text.
-unsafe fn draw_arrow(
-    dc: HDC,
-    pixels: &mut [u32],
-    width: i32,
-    height: i32,
-    text: &[u16],
-    at: usize,
-    rising: bool,
-) {
-    if width <= 0 || height <= 0 || at == 0 || text.len() < at + 2 {
-        return;
-    }
-    let left = (width - extent(dc, text, text.len() - 1)) / 2;
-    let advance = (
-        left + extent(dc, text, at),
-        left + extent(dc, text, at + 1),
-    );
-
-    // The glyph before the arrow is a digit, so its ink is the cap band the arrow
-    // has to sit in; a '/' in the pair descends below the baseline and would drag
-    // that band down, which is why only the last glyph is measured.
-    let mut edge = (advance.0 - 1).clamp(0, width - 1);
-    while edge > 0 && !column_has_ink(pixels, width, height, edge) {
-        edge -= 1;
-    }
-    let (mut top, mut bottom) = (height, -1);
-    for x in (edge - 2).max(0)..=edge {
-        for y in 0..height {
-            if ink(pixels[(y * width + x) as usize]) != 0 {
-                top = top.min(y);
-                bottom = bottom.max(y);
-            }
-        }
-    }
-    if bottom < 0 || top > bottom {
-        return;
-    }
-
-    // Clear the fallback glyph across the band it can reach. The stale mark that
-    // follows starts after this advance, so it is left alone.
-    let marked = text.get(at + 2).copied().unwrap_or(0) == 0x00B7;
-    let clear_from = (advance.0 - 2).clamp(0, width);
-    let clear_to = (advance.1 + if marked { 0 } else { 2 }).clamp(clear_from, width);
-    for y in (top - 3).max(0)..=(bottom + 3).min(height - 1) {
-        for x in clear_from..clear_to {
-            pixels[(y * width + x) as usize] = 0x0100_0000;
-        }
-    }
-
-    let cap = (bottom - top + 1) as f32;
-    let size = (cap * 0.86)
-        .round()
-        .max(5.0)
-        .min((advance.1 - advance.0) as f32 + 2.0);
-    let centre = ((top + bottom) as f32 + 1.0) / 2.0;
-    let x = (advance.0 + advance.1) as f32 / 2.0 - size / 2.0;
-    let y = centre - size / 2.0;
-    // Matched to the stems of the text beside it: a diagonal stroke reads lighter
-    // than an upright one at the same width.
-    let stroke = (cap * 0.21).clamp(1.4, 2.8);
-    let head = size * 0.45;
-    let (tail, tip) = if rising {
-        ((x, y + size), (x + size, y))
-    } else {
-        ((x, y), (x + size, y + size))
-    };
-    let barb = if rising { head } else { -head };
-    let segments = [
-        (tail, tip),
-        (tip, (tip.0 - head, tip.1)),
-        (tip, (tip.0, tip.1 + barb)),
-    ];
-
-    let half = stroke / 2.0;
-    let from_x = (x - 2.0).floor().max(0.0) as i32;
-    let to_x = (x + size + 2.0).ceil().min(width as f32) as i32;
-    let from_y = (y - 2.0).floor().max(0.0) as i32;
-    let to_y = (y + size + 2.0).ceil().min(height as f32) as i32;
-    for py in from_y..to_y {
-        for px in from_x..to_x {
-            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
-            let nearest = segments
-                .iter()
-                .map(|(from, to)| distance(cx, cy, *from, *to))
-                .fold(f32::MAX, f32::min);
-            let coverage = (half + 0.5 - nearest).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-            let index = (py * width + px) as usize;
-            let shown = ink(pixels[index]) as f32 / 255.0;
-            pixels[index] = 0x0100_0000 | ((shown.max(coverage) * 255.0).round() as u32);
-        }
-    }
-}
-
 /// How much ink one surface pixel carries.
 ///
 /// GDI renders ClearType here even though the font asks for grayscale smoothing:
@@ -711,7 +566,7 @@ unsafe fn present(a: &mut App) {
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
     if let Some((at, rising)) = arrow_at(&a.text) {
-        draw_arrow(a.mem_dc, pixels, width, height, &a.text, at, rising);
+        draw_trend_arrow(a.mem_dc, pixels, width, height, &a.text, at, rising, DT_CENTER);
     }
     SelectObject(a.mem_dc, previous_font);
 

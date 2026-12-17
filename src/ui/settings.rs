@@ -29,6 +29,7 @@ const WM_APP_TEST_DONE: u32 = WM_APP + 4;
 /// The settings window's controls. Its own range, away from the menu ids.
 const IDS_FROM: usize = 301;
 const IDS_TO: usize = 302;
+const IDS_SWAP: usize = 314;
 const IDS_LABEL_CODE: usize = 303;
 const IDS_LABEL_PAIR: usize = 304;
 const IDS_LABEL_SIGNS: usize = 305;
@@ -51,7 +52,7 @@ pub struct Layout {
     pub currencies_card: RECT,
     pub from_caption: RECT,
     pub from: RECT,
-    pub arrow: RECT,
+    pub swap: RECT,
     pub to_caption: RECT,
     pub to: RECT,
     pub head_display: RECT,
@@ -101,7 +102,7 @@ pub fn layout(dpi: u32, extra_lines: usize) -> Layout {
         currencies_card: r(u(24), u(172), u(496), u(244)),
         from_caption: r(u(36), u(180), u(232), u(196)),
         from: r(u(36), u(200), u(232), u(232)),
-        arrow: r(u(232), u(200), u(288), u(232)),
+        swap: r(u(244), u(200), u(276), u(232)),
         to_caption: r(u(288), u(180), u(484), u(196)),
         to: r(u(288), u(200), u(484), u(232)),
         head_display: r(u(24), u(264), u(496), u(284)),
@@ -158,6 +159,7 @@ enum StatusKind {
 pub(crate) struct Settings {
     pub(crate) hwnd: HWND,
     pub(crate) from: HWND,
+    pub(crate) swap: HWND,
     pub(crate) to: HWND,
     pub(crate) dpi: u32,
     pub(crate) dark: bool,
@@ -197,9 +199,10 @@ pub(crate) struct Settings {
 
 pub(crate) static SETTINGS: AtomicPtr<Settings> = AtomicPtr::new(std::ptr::null_mut());
 
-fn control_list(s: &Settings) -> [HWND; 15] {
+fn control_list(s: &Settings) -> [HWND; 16] {
     [
         s.from,
+        s.swap,
         s.to,
         s.seg_code,
         s.seg_pair,
@@ -242,6 +245,7 @@ unsafe fn apply_layout(s: &mut Settings) {
     let l = layout(s.dpi, s.status_lines.saturating_sub(1));
     s.layout = l;
     gfx::place(s.from, l.from);
+    gfx::place(s.swap, l.swap);
     gfx::place(s.to, l.to);
     gfx::place(s.seg_code, l.segment_code);
     gfx::place(s.seg_pair, l.segment_pair);
@@ -372,6 +376,20 @@ pub(crate) unsafe fn picker_pick(from: bool, code: &str) {
     set_code(&mut *ptr, from, code);
 }
 
+/// Exchange the From and To selections and refresh what the window shows.
+/// The change stays in the dialog draft until Save, like any other setting.
+unsafe fn swap_currencies(s: &mut Settings) {
+    if s.from_code == s.to_code {
+        return;
+    }
+    std::mem::swap(&mut s.from_code, &mut s.to_code);
+    set_text(s.from, &format!("From: {}", s.from_code));
+    set_text(s.to, &format!("To: {}", s.to_code));
+    InvalidateRect(s.from, std::ptr::null(), 0);
+    InvalidateRect(s.to, std::ptr::null(), 0);
+    refresh_preview(s);
+}
+
 unsafe fn move_segment(s: &mut Settings, delta: isize) {
     let order = [Label::Code, Label::Pair, Label::Signs];
     let index = order.iter().position(|&label| label == s.label).unwrap_or(0) as isize;
@@ -478,11 +496,11 @@ unsafe fn paint(s: &Settings, target: HDC) {
         theme.text_secondary,
         theme.card,
     );
-    gfx::text_fit(
+    gfx::draw_tray_label(
         dc,
+        preview_rect,
         fonts.preview,
         &s.preview_line,
-        preview_rect,
         theme.text,
         theme.card,
         DT_RIGHT | DT_END_ELLIPSIS,
@@ -515,16 +533,6 @@ unsafe fn paint(s: &Settings, target: HDC) {
         theme.text_secondary,
         theme.card,
     );
-    gfx::text_fit(
-        dc,
-        fonts.body,
-        "\u{2192}",
-        l.arrow,
-        theme.text_secondary,
-        theme.card,
-        DT_CENTER,
-    );
-
     draw_card(dc, l.display_card, theme, dpi);
     left_text(dc, fonts.body, "Label", l.label, theme.text, theme.card);
     left_text(dc, fonts.body, "Decimals", l.decimals_label, theme.text, theme.card);
@@ -603,6 +611,7 @@ unsafe extern "system" fn settings_proc(
                     DestroyWindow(hwnd);
                 }
                 IDS_FROM if notification == BN_CLICKED => picker::open_picker(s, true),
+                IDS_SWAP if notification == BN_CLICKED => swap_currencies(s),
                 IDS_TO if notification == BN_CLICKED => picker::open_picker(s, false),
                 IDS_LABEL_CODE | IDS_LABEL_PAIR | IDS_LABEL_SIGNS
                     if notification == BN_CLICKED =>
@@ -681,6 +690,7 @@ unsafe extern "system" fn settings_proc(
                     true,
                     theme.card,
                 ),
+                IDS_SWAP => controls::draw_swap_button(item, theme, theme.card),
                 IDS_TO => controls::draw_button(
                     item,
                     theme,
@@ -925,6 +935,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let autostart_on = autostart_enabled();
 
     let from = make_button(hwnd, &format!("From: {}", base.from), IDS_FROM, hinst);
+    let swap = make_button(hwnd, "Swap currencies", IDS_SWAP, hinst);
     let to = make_button(hwnd, &format!("To: {}", base.to), IDS_TO, hinst);
     let seg_code = make_button(hwnd, "Label: Code", IDS_LABEL_CODE, hinst);
     let seg_pair = make_button(hwnd, "Label: Pair", IDS_LABEL_PAIR, hinst);
@@ -981,6 +992,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let state = Box::new(Settings {
         hwnd,
         from,
+        swap,
         to,
         dpi,
         dark,
@@ -1166,6 +1178,7 @@ mod tests {
         assert_eq!((l.head_preview.top, l.head_preview.bottom), (64, 84));
         assert_eq!((l.preview_card.top, l.preview_card.bottom), (88, 128));
         assert_eq!((l.from.left, l.from.top, l.from.right, l.from.bottom), (36, 200, 232, 232));
+        assert_eq!((l.swap.left, l.swap.top, l.swap.right, l.swap.bottom), (244, 200, 276, 232));
         assert_eq!((l.to.left, l.to.top, l.to.right, l.to.bottom), (288, 200, 484, 232));
         assert_eq!((l.segment_code.left, l.segment_code.right), (252, 328));
         assert_eq!((l.segment_pair.left, l.segment_pair.right), (328, 404));
@@ -1196,7 +1209,7 @@ mod tests {
             for (card, items) in [
                 (
                     &l.currencies_card,
-                    vec![&l.from, &l.to],
+                    vec![&l.from, &l.swap, &l.to],
                 ),
                 (
                     &l.display_card,
@@ -1216,8 +1229,8 @@ mod tests {
                     assert!(contains(card, item), "dpi {dpi}: item outside its card");
                 }
             }
-            assert_eq!(l.from.right, l.arrow.left, "dpi {dpi}");
-            assert_eq!(l.arrow.right, l.to.left, "dpi {dpi}");
+            assert_eq!(l.swap.left - l.from.right, l.to.left - l.swap.right, "dpi {dpi}");
+            assert!(l.from.right < l.swap.left && l.swap.right < l.to.left, "dpi {dpi}");
             assert_eq!(l.segment_code.right, l.segment_pair.left, "dpi {dpi}");
             assert_eq!(l.segment_pair.right, l.segment_signs.left, "dpi {dpi}");
             assert_eq!(l.dec_minus.right, l.dec_value.left, "dpi {dpi}");
