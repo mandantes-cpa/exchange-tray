@@ -245,6 +245,57 @@ impl Canvas {
         }
     }
 
+    /// Stroke a connected line with smooth edges and rounded ends. Every pixel
+    /// takes the coverage of the nearest segment, so a joint does not double
+    /// blend the colour.
+    pub unsafe fn stroke_polyline(
+        &mut self,
+        points: &[(f32, f32)],
+        thickness: f32,
+        color: COLORREF,
+    ) {
+        if points.len() < 2 {
+            return;
+        }
+        let half = (thickness * 0.5).max(0.5);
+        let reach = half + 1.0;
+        let min_x = points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+        let max_x = points.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let min_y = points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+        let max_y = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let left = ((min_x - reach).floor() as i32).max(self.origin.left);
+        let top = ((min_y - reach).floor() as i32).max(self.origin.top);
+        let right = ((max_x + reach).ceil() as i32).min(self.origin.left + self.width);
+        let bottom = ((max_y + reach).ceil() as i32).min(self.origin.top + self.height);
+        for y in top..bottom {
+            for x in left..right {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let mut nearest = f32::MAX;
+                for pair in points.windows(2) {
+                    let (ax, ay) = pair[0];
+                    let (bx, by) = pair[1];
+                    let dx = bx - ax;
+                    let dy = by - ay;
+                    let length = dx * dx + dy * dy;
+                    let t = if length == 0.0 {
+                        0.0
+                    } else {
+                        (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, 1.0)
+                    };
+                    let cx = ax + t * dx;
+                    let cy = ay + t * dy;
+                    let distance = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
+                    nearest = nearest.min(distance);
+                }
+                let cover = (half + 0.5 - nearest).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    self.blend_at(x, y, color, cover);
+                }
+            }
+        }
+    }
+
     /// Fill a circle inscribed in `rect` with smooth edges.
     pub unsafe fn fill_circle(&mut self, rect: RECT, color: COLORREF) {
         let cx = (rect.left + rect.right) as f32 / 2.0;
@@ -279,18 +330,6 @@ impl Drop for Canvas {
             DeleteDC(self.dc);
         }
     }
-}
-
-pub unsafe fn line(dc: HDC, x1: i32, y1: i32, x2: i32, y2: i32, color: COLORREF, width: i32) {
-    let pen = CreatePen(PS_SOLID, width.max(1), color);
-    if pen.is_null() {
-        return;
-    }
-    let old_pen = SelectObject(dc, pen as HGDIOBJ);
-    MoveToEx(dc, x1, y1, std::ptr::null_mut());
-    LineTo(dc, x2, y2);
-    SelectObject(dc, old_pen);
-    DeleteObject(pen as HGDIOBJ);
 }
 
 /// One line of text, vertically centred in `rect`, cut with an ellipsis when

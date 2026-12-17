@@ -261,18 +261,34 @@ pub unsafe fn draw_button(
             rect.bottom,
         );
         gfx::text_fit(dc, fonts.body, label, box_rect, text, fill, DT_LEFT | DT_END_ELLIPSIS);
-        let cx = rect.right - pad - scale(4, dpi);
-        let cy = (rect.top + rect.bottom) / 2 + scale(1, dpi);
         let glyph = if state.disabled {
             theme.text_disabled
         } else {
             theme.text_secondary
         };
-        let half = scale(4, dpi);
-        let drop = scale(2, dpi);
-        let width = scale(1, dpi).max(1);
-        gfx::line(dc, cx - half, cy - drop, cx, cy + drop, glyph, width);
-        gfx::line(dc, cx, cy + drop, cx + half, cy - drop, glyph, width);
+        // Smooth 45-degree chevron, centred on the button's vertical midline.
+        // The exact scale keeps the two arms equal at every DPI.
+        let s = dpi as f32 / 96.0;
+        let cx = rect.right as f32 - 16.0 * s;
+        let cy = (rect.top + rect.bottom) as f32 / 2.0;
+        let half = 4.0 * s;
+        let drop = 2.0 * s;
+        let stroke = 1.5 * s;
+        let reach = stroke / 2.0 + 1.5;
+        let canvas_rect = gfx::r(
+            (cx - half - reach).floor() as i32,
+            (cy - drop - reach).floor() as i32,
+            (cx + half + reach).ceil() as i32,
+            (cy + drop + reach).ceil() as i32,
+        );
+        if let Some(mut canvas) = gfx::Canvas::new(canvas_rect, fill) {
+            canvas.stroke_polyline(
+                &[(cx - half, cy - drop), (cx, cy + drop), (cx + half, cy - drop)],
+                stroke,
+                glyph,
+            );
+            canvas.blit(dc);
+        }
     } else {
         let pad = scale(4, dpi);
         let mut box_rect = gfx::r(rect.left + pad, rect.top, rect.right - pad, rect.bottom);

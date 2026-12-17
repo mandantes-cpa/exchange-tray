@@ -572,8 +572,6 @@ extern "system" {
     pub fn GetTextExtentPoint32W(hdc: HDC, text: PCWSTR, count: i32, size: *mut SIZE) -> BOOL;
     pub fn GetTextFaceW(hdc: HDC, count: i32, face: *mut u16) -> i32;
     pub fn CreatePen(style: i32, width: i32, color: COLORREF) -> HPEN;
-    pub fn MoveToEx(hdc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL;
-    pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
     pub fn CreateCompatibleBitmap(hdc: HDC, width: i32, height: i32) -> HBITMAP;
     pub fn BitBlt(
         dst: HDC,
