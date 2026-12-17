@@ -288,6 +288,7 @@ pub const GW_HWNDNEXT: u32 = 2;
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 pub const CS_VREDRAW: u32 = 0x0001;
 pub const CS_HREDRAW: u32 = 0x0002;

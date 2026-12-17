@@ -862,7 +862,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
 
     let title = widget::wide("Exchange Tray settings");
     let hwnd = CreateWindowExW(
-        0,
+        WS_EX_APPWINDOW,
         class.as_ptr(),
         title.as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,

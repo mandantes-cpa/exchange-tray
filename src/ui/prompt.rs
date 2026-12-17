@@ -332,7 +332,7 @@ pub(crate) unsafe fn prompt(
 
     let wide_title = widget::wide(title);
     let hwnd = CreateWindowExW(
-        0,
+        WS_EX_APPWINDOW,
         class.as_ptr(),
         wide_title.as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
