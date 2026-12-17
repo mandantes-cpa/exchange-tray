@@ -207,6 +207,12 @@ pub enum Face {
     Standard,
 }
 
+/// The lone + and − glyphs sit on the font's math axis, below the centre of
+/// the line box. Lift them so their ink sits in the middle of the button.
+fn symbol_lift(dpi: u32) -> i32 {
+    (((dpi as i32) - 60) / 24).max(1)
+}
+
 /// A push button, 4 px corners and one hairline, with a chevron when it opens
 /// a list. The primary face is the accent fill; all others are neutral.
 pub unsafe fn draw_button(
@@ -269,7 +275,12 @@ pub unsafe fn draw_button(
         gfx::line(dc, cx, cy + drop, cx + half, cy - drop, glyph, width);
     } else {
         let pad = scale(4, dpi);
-        let box_rect = gfx::r(rect.left + pad, rect.top, rect.right - pad, rect.bottom);
+        let mut box_rect = gfx::r(rect.left + pad, rect.top, rect.right - pad, rect.bottom);
+        if label == "+" || label == "\u{2212}" {
+            let lift = symbol_lift(dpi);
+            box_rect.top -= lift;
+            box_rect.bottom -= lift;
+        }
         gfx::text_fit(dc, fonts.body, label, box_rect, text, fill, DT_CENTER | DT_END_ELLIPSIS);
     }
 }
@@ -432,5 +443,17 @@ pub unsafe fn draw_field(dc: HDC, rect: RECT, focused: bool, theme: &Theme, dpi:
     } else {
         gfx::fill_round(dc, rect, radius, theme.control);
         gfx::stroke_round(dc, rect, radius, theme.control_line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::symbol_lift;
+
+    #[test]
+    fn lone_math_symbols_lift_for_each_scale() {
+        assert_eq!(symbol_lift(96), 1);
+        assert_eq!(symbol_lift(120), 2);
+        assert_eq!(symbol_lift(144), 3);
     }
 }
