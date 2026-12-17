@@ -45,6 +45,7 @@ pub struct Layout {
     pub width: i32,
     pub height: i32,
     pub title: RECT,
+    pub head_preview: RECT,
     pub preview_card: RECT,
     pub head_currencies: RECT,
     pub currencies_card: RECT,
@@ -94,7 +95,8 @@ pub fn layout(dpi: u32, extra_lines: usize) -> Layout {
         width: u(520),
         height: u(736 + extra_units),
         title: r(u(24), u(24), u(496), u(52)),
-        preview_card: r(u(24), u(64), u(496), u(128)),
+        head_preview: r(u(24), u(64), u(496), u(84)),
+        preview_card: r(u(24), u(88), u(496), u(128)),
         head_currencies: r(u(24), u(148), u(496), u(168)),
         currencies_card: r(u(24), u(172), u(496), u(244)),
         from_caption: r(u(36), u(180), u(232), u(196)),
@@ -460,7 +462,22 @@ unsafe fn paint(s: &Settings, target: HDC) {
     left_text(dc, fonts.title, "Settings", l.title, theme.text, theme.window);
 
     draw_card(dc, l.preview_card, theme, dpi);
-    let preview_rect = gfx::inset(l.preview_card, scale(16, dpi), 0);
+    let preview_pad = scale(12, dpi);
+    let preview_rect = gfx::inset(l.preview_card, preview_pad, 0);
+    let caption_rect = gfx::r(
+        preview_rect.left,
+        preview_rect.top,
+        preview_rect.left + scale(200, dpi),
+        preview_rect.bottom,
+    );
+    left_text(
+        dc,
+        fonts.caption,
+        "In the notification area",
+        caption_rect,
+        theme.text_secondary,
+        theme.card,
+    );
     gfx::text_fit(
         dc,
         fonts.preview,
@@ -468,10 +485,11 @@ unsafe fn paint(s: &Settings, target: HDC) {
         preview_rect,
         theme.text,
         theme.card,
-        DT_CENTER | DT_END_ELLIPSIS,
+        DT_RIGHT | DT_END_ELLIPSIS,
     );
 
     for (rect, label) in [
+        (l.head_preview, "Preview"),
         (l.head_currencies, "Currencies"),
         (l.head_display, "Display"),
         (l.head_feed, "Feed"),
@@ -1145,6 +1163,8 @@ mod tests {
     fn the_window_matches_the_design_at_96_dpi() {
         let l = layout(96, 0);
         assert_eq!((l.width, l.height), (520, 736));
+        assert_eq!((l.head_preview.top, l.head_preview.bottom), (64, 84));
+        assert_eq!((l.preview_card.top, l.preview_card.bottom), (88, 128));
         assert_eq!((l.from.left, l.from.top, l.from.right, l.from.bottom), (36, 200, 232, 232));
         assert_eq!((l.to.left, l.to.top, l.to.right, l.to.bottom), (288, 200, 484, 232));
         assert_eq!((l.segment_code.left, l.segment_code.right), (252, 328));
@@ -1208,6 +1228,8 @@ mod tests {
             assert!(l.save.bottom <= l.height, "dpi {dpi}");
             assert!(l.feed_caption.bottom <= l.feed_field.top, "dpi {dpi}");
             assert!(l.from_caption.bottom <= l.from.top, "dpi {dpi}");
+            assert!(l.head_preview.bottom <= l.preview_card.top, "dpi {dpi}");
+            assert!(l.preview_card.bottom <= l.head_currencies.top, "dpi {dpi}");
         }
         for dpi in [96, 120, 144, 192] {
             check(&layout(dpi, 0), dpi);

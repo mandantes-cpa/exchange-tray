@@ -352,6 +352,8 @@ impl Shared {
     /// A pair with no rate yet borrows the last rate on screen, or a plain
     /// sample when there is none, so a change of label or decimals is visible
     /// before it is saved. No stale mark: the preview shows the shape only.
+    /// The arrow only shows when the rate moves, so when the toggle is on and
+    /// there is no move to show, the preview uses an upward sample arrow.
     pub fn preview(&self, cfg: &Config) -> String {
         let (value, previous, _stamp) = self.quote_for(cfg);
         let rate = value.or_else(|| {
@@ -362,7 +364,7 @@ impl Shared {
                 .as_ref()
                 .map(|quote| quote.rate)
         });
-        display::line(
+        let mut line = display::line(
             &cfg.from,
             &cfg.to,
             rate.or(Some(1.0)),
@@ -372,7 +374,11 @@ impl Shared {
             cfg.symbols,
             cfg.show_trend,
             false,
-        )
+        );
+        if cfg.show_trend && !line.ends_with('\u{2197}') && !line.ends_with('\u{2198}') {
+            line.push_str(" \u{2197}");
+        }
+        line
     }
 }
 
@@ -587,6 +593,10 @@ mod tests {
     fn the_preview_shows_the_label_and_decimals_chosen() {
         let shared = shared(None);
         let mut cfg = Config::default();
+        // The arrow toggle is on by default, so a sample arrow shows the shape.
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.00 ↗");
+
+        cfg.show_trend = false;
         assert_eq!(shared.preview(&cfg), "USD/PHP 1.00");
 
         cfg.decimals = 4;
@@ -597,6 +607,18 @@ mod tests {
 
         cfg.set_label(crate::config::Label::Signs);
         assert_eq!(shared.preview(&cfg), "$/₱ 1.0000");
+    }
+
+    #[test]
+    fn the_preview_uses_the_real_arrow_when_the_rate_moved() {
+        let mut down = quote(64.05, now_unix());
+        down.prev = Some(64.09);
+        let shared = shared(Some(down));
+        let mut cfg = Config::default();
+        cfg.decimals = 2;
+        assert_eq!(shared.preview(&cfg), "USD/PHP 64.05 ↘");
+        cfg.show_trend = false;
+        assert_eq!(shared.preview(&cfg), "USD/PHP 64.05");
     }
 
     #[test]
