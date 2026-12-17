@@ -1,6 +1,6 @@
 [package]
 name = "exchange-tray"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Exchange rate docked into the Windows 11 taskbar, fed by Cloudflare and pushed on change"
 repository = "https://github.com/mandantes-cpa/exchange-tray"
