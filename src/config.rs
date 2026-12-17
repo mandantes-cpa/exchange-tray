@@ -36,7 +36,7 @@ impl Default for Config {
         Self {
             from: "USD".to_string(),
             to: "PHP".to_string(),
-            decimals: 2,
+            decimals: 4,
             show_pair: true,
             symbols: false,
             show_trend: true,
@@ -88,12 +88,12 @@ from = "{from}"
 to = "{to}"
 
 # decimal places in the taskbar
-decimals = 2
+decimals = 4
 
-# true -> "USD/PHP 63.99", false -> "PHP 63.99"
+# true -> "USD/PHP 63.9900", false -> "PHP 63.9900"
 show_pair = true
 
-# true -> "$/₱ 63.99". Signs come from the CLDR data for every currency that has
+# true -> "$/₱ 63.9900". Signs come from the CLDR data for every currency that has
 # one of its own; the rest keep their code, and a pair is only written in signs
 # when both sides have one.
 symbols = false
@@ -364,7 +364,7 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.from, "USD");
         assert_eq!(c.to, "PHP");
-        assert_eq!(c.decimals, 2);
+        assert_eq!(c.decimals, 4);
         assert!(c.show_pair, "a fresh install shows which pair it is");
         assert!(c.show_trend);
         assert!(c.feed_url.is_empty(), "no feed until one is pasted");
@@ -375,6 +375,7 @@ mod tests {
         let text = default_toml("AUD", "NZD");
         let c: Config = toml::from_str(&text).expect("starter file is valid TOML");
         assert_eq!((c.from.as_str(), c.to.as_str()), ("AUD", "NZD"));
+        assert_eq!(c.decimals, 4, "a fresh install starts with four decimals");
     }
 
     #[test]

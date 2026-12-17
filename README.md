@@ -150,7 +150,7 @@ file:
 | --- | --- | --- |
 | `from` | `USD` | The currency you are converting from. |
 | `to` | `PHP` | The currency you are converting to. |
-| `decimals` | `2` | How many decimal places to show (0–8). |
+| `decimals` | `4` | How many decimal places to show (0–8). |
 | `show_pair` | `true` | Show `USD/PHP` in front of the number. |
 | `symbols` | `false` | Show currency signs instead of codes. |
 | `show_trend` | `true` | Show the up/down arrow. |

@@ -448,7 +448,7 @@ mod tests {
         let shared = shared(Some(quote(64.09, now_unix())));
         shared.set_link(Link::Live);
         let shown = shared.describe(&Config::default());
-        assert_eq!(shown.line, "USD/PHP 64.09");
+        assert_eq!(shown.line, "USD/PHP 64.0900");
         assert!(!shared.is_stale(), "{}", shown.tooltip);
         assert!(shown.tooltip.contains("· live"), "{}", shown.tooltip);
     }
@@ -484,7 +484,7 @@ mod tests {
         shared.set_link(Link::Live);
         let shown = shared.describe(&Config::default());
         assert!(!shared.is_stale(), "{}", shown.tooltip);
-        assert_eq!(shown.line, "USD/PHP 64.09");
+        assert_eq!(shown.line, "USD/PHP 64.0900");
         // The quote's own time is still in the tooltip, where it can be read.
         assert!(shown.tooltip.contains("as of "), "{}", shown.tooltip);
     }
@@ -594,19 +594,19 @@ mod tests {
         let shared = shared(None);
         let mut cfg = Config::default();
         // The arrow toggle is on by default, so a sample arrow shows the shape.
-        assert_eq!(shared.preview(&cfg), "USD/PHP 1.00 ↗");
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.0000 ↗");
 
         cfg.show_trend = false;
-        assert_eq!(shared.preview(&cfg), "USD/PHP 1.00");
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.0000");
 
-        cfg.decimals = 4;
-        assert_eq!(shared.preview(&cfg), "USD/PHP 1.0000", "the sample takes the decimals");
+        cfg.decimals = 2;
+        assert_eq!(shared.preview(&cfg), "USD/PHP 1.00", "the sample takes the decimals");
 
         cfg.set_label(crate::config::Label::Code);
-        assert_eq!(shared.preview(&cfg), "PHP 1.0000");
+        assert_eq!(shared.preview(&cfg), "PHP 1.00");
 
         cfg.set_label(crate::config::Label::Signs);
-        assert_eq!(shared.preview(&cfg), "$/₱ 1.0000");
+        assert_eq!(shared.preview(&cfg), "$/₱ 1.00");
     }
 
     #[test]
