@@ -31,6 +31,7 @@ pub struct Theme {
     pub on_accent: COLORREF,
     pub row_hover: COLORREF,
     pub row_selected: COLORREF,
+    pub focus: COLORREF,
     pub ok: COLORREF,
     pub problem: COLORREF,
 }
@@ -57,6 +58,7 @@ impl Theme {
                 on_accent: rgb(22, 51, 0),      // #163300
                 row_hover: rgb(35, 38, 32),
                 row_selected: rgb(43, 47, 40),
+                focus: rgb(159, 232, 112),      // #9FE870
                 ok: rgb(159, 232, 112),         // #9FE870
                 problem: rgb(255, 138, 138),
             }
@@ -78,8 +80,9 @@ impl Theme {
                 accent_hover: rgb(178, 238, 139),
                 accent_pressed: rgb(140, 217, 94),
                 on_accent: rgb(22, 51, 0),      // #163300
-                row_hover: rgb(242, 244, 239),
+                row_hover: rgb(236, 239, 233),
                 row_selected: rgb(230, 234, 226),
+                focus: rgb(14, 15, 12),         // #0E0F0C
                 ok: rgb(22, 107, 0),
                 problem: rgb(179, 38, 30),
             }
@@ -280,6 +283,11 @@ mod tests {
         // The accent carries its own text colour.
         assert_ne!(dark.on_accent, dark.accent);
         assert_ne!(light.on_accent, light.accent);
+        // Focus is lime on dark and ink on light, so both rings stand out.
+        assert_eq!(dark.focus, dark.accent);
+        assert_eq!(light.focus, light.text);
+        assert_ne!(dark.row_hover, dark.card);
+        assert_ne!(light.row_hover, light.card);
     }
 
     #[test]

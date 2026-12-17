@@ -242,7 +242,7 @@ pub unsafe fn draw_button(
         gfx::stroke_round(dc, rect, radius, theme.control_line);
     }
     if state.focused && !state.disabled {
-        let ring = if primary { theme.on_accent } else { theme.accent };
+        let ring = if primary { theme.on_accent } else { theme.focus };
         focus_ring(dc, rect, radius, ring, fill, dpi);
     }
 
@@ -317,7 +317,7 @@ pub unsafe fn draw_segment(
     gfx::stroke_round(dc, draw_rect, radius, theme.control_line);
 
     if state.focused && !state.disabled {
-        let ring = if selected { theme.on_accent } else { theme.accent };
+        let ring = if selected { theme.on_accent } else { theme.focus };
         focus_ring(dc, rect, radius, ring, fill, dpi);
     }
 
@@ -354,7 +354,7 @@ pub unsafe fn draw_toggle(item: &DRAWITEMSTRUCT, theme: &Theme, on: bool) {
             outer,
             radius + scale(4, dpi),
             scale(2, dpi),
-            theme.accent,
+            theme.focus,
         );
     }
 
@@ -415,7 +415,7 @@ pub unsafe fn place_field(edit: HWND, field: RECT, dpi: u32, font: HFONT) {
 }
 
 /// The field around a borderless edit: a rounded fill and hairline. When the
-/// edit has the caret and the user is on the keyboard, a full accent outline
+/// edit has the caret and the user is on the keyboard, a full focus outline
 /// takes the edge of the whole box in place of the hairline.
 pub unsafe fn draw_field(dc: HDC, rect: RECT, focused: bool, theme: &Theme, dpi: u32) {
     let radius = scale(4, dpi);
@@ -426,7 +426,7 @@ pub unsafe fn draw_field(dc: HDC, rect: RECT, focused: bool, theme: &Theme, dpi:
             rect,
             radius,
             thickness,
-            theme.accent,
+            theme.focus,
             theme.control,
         );
     } else {
