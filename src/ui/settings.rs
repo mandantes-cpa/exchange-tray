@@ -16,8 +16,8 @@ use crate::ui::gfx::{self, r};
 use crate::ui::picker;
 use crate::ui::theme::{scale, Fonts, Theme};
 use crate::win::{
-    app_icon, autostart_enabled, dark_caption, is_null, no_hmenu, no_hwnd, rounded_corners,
-    set_autostart, settings_changed, system_is_light, App, APP,
+    app_icon, autostart_enabled, dark_caption, dark_scrollbar, is_null, no_hmenu, no_hwnd,
+    rounded_corners, set_autostart, settings_changed, system_is_light, App, APP,
 };
 use crate::win32::*;
 use crate::widget;
@@ -192,6 +192,9 @@ pub(crate) struct Settings {
     brush_edit: HBRUSH,
     brush_card: HBRUSH,
     layout: Layout,
+    scroll: i32,
+    content_view: i32,
+    max_scroll: i32,
     test_result: Arc<Mutex<Option<(bool, String)>>>,
     testing: bool,
     result: Option<Config>,
@@ -241,26 +244,254 @@ unsafe fn apply_fonts(s: &Settings) {
     }
 }
 
+fn footer_height(l: &Layout) -> i32 {
+    l.height - l.startup_card.bottom
+}
+
+fn content_height(l: &Layout) -> i32 {
+    l.startup_card.bottom
+}
+
+/// The visible client height, the content viewport above the pinned footer, and
+/// the maximum scroll offset for a work area that cannot hold the whole layout.
+fn viewport_for(l: &Layout, max_client: i32) -> (i32, i32, i32) {
+    let footer = footer_height(l);
+    let viewport = l.height.min(max_client).max(footer);
+    let content_view = (viewport - footer).max(0);
+    let max_scroll = (content_height(l) - content_view).max(0);
+    (viewport, content_view, max_scroll)
+}
+
+/// Save and Cancel stay pinned at the bottom of the visible content viewport.
+fn footer_buttons(l: &Layout, content_view: i32) -> (RECT, RECT) {
+    let gap = l.save.top - l.startup_card.bottom;
+    let button_h = l.save.bottom - l.save.top;
+    let save = r(
+        l.save.left,
+        content_view + gap,
+        l.save.right,
+        content_view + gap + button_h,
+    );
+    let cancel = r(
+        l.cancel.left,
+        content_view + gap,
+        l.cancel.right,
+        content_view + gap + button_h,
+    );
+    (save, cancel)
+}
+
+unsafe fn max_client_height(hwnd: HWND) -> i32 {
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+        return i32::MAX;
+    }
+    let work_h = info.rcWork.bottom - info.rcWork.top;
+    let mut window: RECT = std::mem::zeroed();
+    let mut client: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut window) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+        return work_h;
+    }
+    let frame_h = (window.bottom - window.top) - (client.bottom - client.top);
+    (work_h - frame_h).max(0)
+}
+
+unsafe fn child_rect_in_parent(child: HWND, parent: HWND) -> RECT {
+    let mut rect: RECT = std::mem::zeroed();
+    GetWindowRect(child, &mut rect);
+    let mut points = [
+        POINT {
+            x: rect.left,
+            y: rect.top,
+        },
+        POINT {
+            x: rect.right,
+            y: rect.bottom,
+        },
+    ];
+    MapWindowPoints(no_hwnd(), parent, points.as_mut_ptr(), 2);
+    r(points[0].x, points[0].y, points[1].x, points[1].y)
+}
+
+/// Keep a child control inside the content viewport. A fully hidden control is
+/// moved off-screen but stays in the Tab order; a partly visible one is clipped
+/// to the part above the footer.
+unsafe fn clip_rect_to_content(hwnd: HWND, rect: RECT, content_view: i32) {
+    let visible_top = rect.top.max(0);
+    let visible_bottom = rect.bottom.min(content_view);
+    if visible_bottom <= visible_top {
+        SetWindowPos(
+            hwnd,
+            no_hwnd(),
+            rect.left,
+            -10000,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+        return;
+    }
+    SetWindowPos(
+        hwnd,
+        no_hwnd(),
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    if visible_top == rect.top && visible_bottom == rect.bottom {
+        SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+    } else {
+        let region = CreateRectRgn(
+            0,
+            visible_top - rect.top,
+            rect.right - rect.left,
+            visible_bottom - rect.top,
+        );
+        if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+            DeleteObject(region as HGDIOBJ);
+        }
+    }
+}
+
+unsafe fn place_scrolled(hwnd: HWND, rect: RECT, scroll: i32, content_view: i32) {
+    let placed = r(
+        rect.left,
+        rect.top - scroll,
+        rect.right,
+        rect.bottom - scroll,
+    );
+    clip_rect_to_content(hwnd, placed, content_view);
+}
+
+fn content_control_rect(s: &Settings, hwnd: HWND) -> Option<RECT> {
+    let l = &s.layout;
+    if hwnd == s.from {
+        Some(l.from)
+    } else if hwnd == s.swap {
+        Some(l.swap)
+    } else if hwnd == s.to {
+        Some(l.to)
+    } else if hwnd == s.seg_code {
+        Some(l.segment_code)
+    } else if hwnd == s.seg_pair {
+        Some(l.segment_pair)
+    } else if hwnd == s.seg_signs {
+        Some(l.segment_signs)
+    } else if hwnd == s.dec_minus {
+        Some(l.dec_minus)
+    } else if hwnd == s.dec_plus {
+        Some(l.dec_plus)
+    } else if hwnd == s.trend {
+        Some(l.trend_toggle)
+    } else if hwnd == s.feed_label {
+        Some(l.feed_caption)
+    } else if hwnd == s.feed {
+        Some(l.feed_field)
+    } else if hwnd == s.test {
+        Some(l.test)
+    } else if hwnd == s.status_box {
+        Some(l.status)
+    } else if hwnd == s.autostart {
+        Some(l.autostart_toggle)
+    } else {
+        None
+    }
+}
+
+unsafe fn scroll_to(s: &mut Settings, next: i32) {
+    let next = next.clamp(0, s.max_scroll);
+    if next != s.scroll {
+        s.scroll = next;
+        apply_layout(s);
+        redraw(s);
+    }
+}
+
+unsafe fn ensure_focus_visible(s: &mut Settings) {
+    let focus = GetFocus();
+    if focus.is_null() {
+        return;
+    }
+    let Some(rect) = content_control_rect(s, focus) else {
+        return;
+    };
+    let mut next = s.scroll;
+    if rect.top < s.scroll {
+        next = rect.top;
+    } else if rect.bottom > s.scroll + s.content_view {
+        next = rect.bottom - s.content_view;
+    }
+    scroll_to(s, next);
+}
+
+unsafe fn scroll_wheel(s: &mut Settings, wparam: WPARAM) {
+    if s.max_scroll <= 0 {
+        return;
+    }
+    let delta = ((wparam >> 16) as u16 as i16) as i32;
+    if delta == 0 {
+        return;
+    }
+    let step = scale(60, s.dpi);
+    scroll_to(s, s.scroll - delta * step / 120);
+}
+
 unsafe fn apply_layout(s: &mut Settings) {
     let l = layout(s.dpi, s.status_lines.saturating_sub(1));
+    let max_client = max_client_height(s.hwnd);
+    let (viewport, content_view, max_scroll) = viewport_for(&l, max_client);
+    s.scroll = s.scroll.clamp(0, max_scroll);
     s.layout = l;
-    gfx::place(s.from, l.from);
-    gfx::place(s.swap, l.swap);
-    gfx::place(s.to, l.to);
-    gfx::place(s.seg_code, l.segment_code);
-    gfx::place(s.seg_pair, l.segment_pair);
-    gfx::place(s.seg_signs, l.segment_signs);
-    gfx::place(s.dec_minus, l.dec_minus);
-    gfx::place(s.dec_plus, l.dec_plus);
-    gfx::place(s.trend, l.trend_toggle);
-    gfx::place(s.feed_label, l.feed_caption);
-    controls::place_field(s.feed, l.feed_field, s.dpi, s.fonts.body);
-    gfx::place(s.test, l.test);
-    gfx::place(s.status_box, l.status);
-    gfx::place(s.autostart, l.autostart_toggle);
-    gfx::place(s.save, l.save);
-    gfx::place(s.cancel, l.cancel);
-    gfx::fit_client(s.hwnd, l.width, l.height);
+    s.content_view = content_view;
+    s.max_scroll = max_scroll;
+
+    let needs_scrollbar = max_scroll > 0;
+    ShowScrollBar(s.hwnd, SB_VERT, needs_scrollbar as BOOL);
+    if needs_scrollbar {
+        let mut info: SCROLLINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
+        info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+        info.nMin = 0;
+        info.nMax = content_height(&l) - 1;
+        info.nPage = content_view.max(1) as u32;
+        info.nPos = s.scroll;
+        SetScrollInfo(s.hwnd, SB_VERT, &info, 1);
+    }
+
+    let scroll = s.scroll;
+    let view = s.content_view;
+    place_scrolled(s.from, l.from, scroll, view);
+    place_scrolled(s.swap, l.swap, scroll, view);
+    place_scrolled(s.to, l.to, scroll, view);
+    place_scrolled(s.seg_code, l.segment_code, scroll, view);
+    place_scrolled(s.seg_pair, l.segment_pair, scroll, view);
+    place_scrolled(s.seg_signs, l.segment_signs, scroll, view);
+    place_scrolled(s.dec_minus, l.dec_minus, scroll, view);
+    place_scrolled(s.dec_plus, l.dec_plus, scroll, view);
+    place_scrolled(s.trend, l.trend_toggle, scroll, view);
+    place_scrolled(s.feed_label, l.feed_caption, scroll, view);
+    let field = r(
+        l.feed_field.left,
+        l.feed_field.top - scroll,
+        l.feed_field.right,
+        l.feed_field.bottom - scroll,
+    );
+    controls::place_field(s.feed, field, s.dpi, s.fonts.body);
+    let edit_rect = child_rect_in_parent(s.feed, s.hwnd);
+    clip_rect_to_content(s.feed, edit_rect, view);
+    place_scrolled(s.test, l.test, scroll, view);
+    place_scrolled(s.status_box, l.status, scroll, view);
+    place_scrolled(s.autostart, l.autostart_toggle, scroll, view);
+
+    let (save, cancel) = footer_buttons(&l, s.content_view);
+    gfx::place(s.save, save);
+    gfx::place(s.cancel, cancel);
+    gfx::fit_client(s.hwnd, l.width, viewport);
 }
 
 unsafe fn redraw(s: &Settings) {
@@ -290,7 +521,7 @@ unsafe fn refresh_preview(s: &mut Settings) {
     }
     let line = (*p).shared.preview(&draft(s));
     s.preview_line = line;
-    InvalidateRect(s.hwnd, &s.layout.preview_card, 0);
+    InvalidateRect(s.hwnd, std::ptr::null(), 0);
 }
 
 unsafe fn set_status(s: &mut Settings, text: &str, kind: StatusKind) {
@@ -350,7 +581,7 @@ unsafe fn update_decimals(s: &mut Settings) {
     EnableWindow(s.dec_plus, (s.decimals < 8) as BOOL);
     InvalidateRect(s.dec_minus, std::ptr::null(), 0);
     InvalidateRect(s.dec_plus, std::ptr::null(), 0);
-    InvalidateRect(s.hwnd, &s.layout.dec_value, 0);
+    InvalidateRect(s.hwnd, std::ptr::null(), 0);
     refresh_preview(s);
 }
 
@@ -477,6 +708,9 @@ unsafe fn paint(s: &Settings, target: HDC) {
     let dpi = s.dpi;
 
     gfx::fill(dc, client, theme.window);
+    let saved = SaveDC(dc);
+    IntersectClipRect(dc, 0, 0, client.right, s.content_view);
+    SetViewportOrgEx(dc, 0, -s.scroll, std::ptr::null_mut());
     left_text(dc, fonts.title, "Settings", l.title, theme.text, theme.window);
 
     draw_card(dc, l.preview_card, theme, dpi);
@@ -570,6 +804,15 @@ unsafe fn paint(s: &Settings, target: HDC) {
         theme.card,
     );
 
+    SetViewportOrgEx(dc, 0, 0, std::ptr::null_mut());
+    if saved != 0 {
+        RestoreDC(dc, saved);
+    }
+    gfx::fill(
+        dc,
+        r(0, s.content_view, client.right, client.bottom),
+        theme.window,
+    );
     buffer.flush(target);
 }
 
@@ -610,9 +853,15 @@ unsafe extern "system" fn settings_proc(
                 IDCANCEL => {
                     DestroyWindow(hwnd);
                 }
-                IDS_FROM if notification == BN_CLICKED => picker::open_picker(s, true),
+                IDS_FROM if notification == BN_CLICKED => {
+                    picker::open_picker(s, true);
+                    ensure_focus_visible(s);
+                }
                 IDS_SWAP if notification == BN_CLICKED => swap_currencies(s),
-                IDS_TO if notification == BN_CLICKED => picker::open_picker(s, false),
+                IDS_TO if notification == BN_CLICKED => {
+                    picker::open_picker(s, false);
+                    ensure_focus_visible(s);
+                }
                 IDS_LABEL_CODE | IDS_LABEL_PAIR | IDS_LABEL_SIGNS
                     if notification == BN_CLICKED =>
                 {
@@ -673,6 +922,32 @@ unsafe extern "system" fn settings_proc(
                 };
                 set_status(s, &message, kind);
             }
+            0
+        }
+        WM_VSCROLL => {
+            let s = &mut *state;
+            if s.max_scroll > 0 {
+                let request = (w & 0xffff) as u32;
+                let thumb = ((w >> 16) & 0xffff) as i32;
+                let line = scale(24, s.dpi);
+                let page = s.content_view.max(1);
+                let next = match request {
+                    SB_LINEUP => s.scroll - line,
+                    SB_LINEDOWN => s.scroll + line,
+                    SB_PAGEUP => s.scroll - page,
+                    SB_PAGEDOWN => s.scroll + page,
+                    SB_THUMBTRACK | SB_THUMBPOSITION => thumb,
+                    SB_TOP => 0,
+                    SB_BOTTOM => s.max_scroll,
+                    _ => s.scroll,
+                };
+                scroll_to(s, next);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let s = &mut *state;
+            scroll_wheel(s, w);
             0
         }
         WM_DRAWITEM => {
@@ -838,23 +1113,27 @@ unsafe extern "system" fn settings_proc(
                         SendMessageW(*control, WM_SETREDRAW, 0, 0);
                     }
                 }
+                let old_dpi = s.dpi;
                 s.dpi = dpi;
+                if old_dpi != 0 {
+                    s.scroll = s.scroll * dpi as i32 / old_dpi as i32;
+                }
                 let old = s.fonts;
                 s.fonts = Fonts::new(dpi);
                 old.free();
                 apply_fonts(s);
-                apply_layout(s);
                 if suggested.right > suggested.left && suggested.bottom > suggested.top {
                     SetWindowPos(
                         hwnd,
                         no_hwnd(),
                         suggested.left,
                         suggested.top,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                apply_layout(s);
                 for control in &controls {
                     if !is_null(*control) {
                         SendMessageW(*control, WM_SETREDRAW, 1, 0);
@@ -893,7 +1172,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
         WS_EX_APPWINDOW,
         class.as_ptr(),
         title.as_ptr(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | WS_VSCROLL,
         0,
         0,
         520,
@@ -1025,6 +1304,9 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
         brush_edit,
         brush_card,
         layout: layout(dpi, 0),
+        scroll: 0,
+        content_view: 0,
+        max_scroll: 0,
         test_result: Arc::new(Mutex::new(None)),
         testing: false,
         result: None,
@@ -1032,6 +1314,29 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let raw = Box::into_raw(state);
     SETTINGS.store(raw, Ordering::Relaxed);
     let s = &mut *raw;
+
+    // Put the window on the taskbar's monitor before sizing it, so the height
+    // clamp uses that monitor's work area.
+    let anchor = if !(*p).widget.is_null() {
+        (*p).widget
+    } else {
+        (*p).host
+    };
+    let monitor = MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let have_monitor = !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
+    if have_monitor {
+        SetWindowPos(
+            hwnd,
+            no_hwnd(),
+            info.rcWork.left,
+            info.rcWork.top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 
     apply_fonts(s);
     update_segment_tabstops(s);
@@ -1042,19 +1347,8 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     s.preview_line = (*p).shared.preview(&cfg);
 
     // Centre it on the taskbar's monitor, where the readout is.
-    let anchor = if !(*p).widget.is_null() {
-        (*p).widget
-    } else {
-        (*p).host
-    };
-    let monitor = MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST);
-    let mut info: MONITORINFO = std::mem::zeroed();
-    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     let mut window: RECT = std::mem::zeroed();
-    if !monitor.is_null()
-        && GetMonitorInfoW(monitor, &mut info) != 0
-        && GetWindowRect(hwnd, &mut window) != 0
-    {
+    if have_monitor && GetWindowRect(hwnd, &mut window) != 0 {
         let width = window.right - window.left;
         let height = window.bottom - window.top;
         let x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width).max(0) / 2;
@@ -1073,6 +1367,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     rounded_corners(hwnd);
     if dark {
         dark_caption(hwnd);
+        dark_scrollbar(hwnd);
     }
 
     controls::set_keyboard_nav(false);
@@ -1083,9 +1378,18 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     } else {
         SetFocus(s.save);
     }
+    ensure_focus_visible(s);
 
     let mut msg: MSG = std::mem::zeroed();
     while IsWindow(hwnd) != 0 && GetMessageW(&mut msg, no_hwnd(), 0, 0) > 0 {
+        if msg.message == WM_MOUSEWHEEL {
+            let ptr = SETTINGS.load(Ordering::Relaxed);
+            if !ptr.is_null() {
+                scroll_wheel(&mut *ptr, msg.wParam);
+                continue;
+            }
+        }
+        let scroll_message = msg.message == WM_VSCROLL;
         if msg.message == WM_KEYDOWN && (msg.hwnd == hwnd || GetParent(msg.hwnd) == hwnd) {
             let key = msg.wParam as u32;
             if key == VK_TAB {
@@ -1113,6 +1417,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
                         1
                     };
                     move_segment(s, delta);
+                    ensure_focus_visible(s);
                     continue;
                 }
             }
@@ -1120,6 +1425,12 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
         if IsDialogMessageW(hwnd, &mut msg) == 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if !scroll_message && IsWindow(hwnd) != 0 {
+            let ptr = SETTINGS.load(Ordering::Relaxed);
+            if !ptr.is_null() {
+                ensure_focus_visible(&mut *ptr);
+            }
         }
     }
 
@@ -1161,7 +1472,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, Layout};
+    use super::{footer_buttons, layout, viewport_for, Layout};
     use crate::ui::theme::scale;
 
     fn contains(outer: &crate::win32::RECT, inner: &crate::win32::RECT) -> bool {
@@ -1264,6 +1575,51 @@ mod tests {
             assert_eq!(three.head_startup.top - one.head_startup.top, extra, "dpi {dpi}");
             assert_eq!(three.save.top - one.save.top, extra, "dpi {dpi}");
             assert_eq!(three.width, one.width, "dpi {dpi}");
+        }
+    }
+
+    #[test]
+    fn a_short_work_area_scrolls_the_content_and_keeps_the_footer() {
+        let l = layout(192, 0);
+        let (viewport, content_view, max_scroll) = viewport_for(&l, 1160);
+        assert_eq!(viewport, 1160);
+        assert_eq!(content_view, 1008);
+        assert_eq!(max_scroll, 312);
+        let footer = l.height - l.startup_card.bottom;
+        assert_eq!(content_view + footer, viewport);
+        let gap = l.save.top - l.startup_card.bottom;
+        let button_h = l.save.bottom - l.save.top;
+        assert!(content_view + gap + button_h <= viewport);
+
+        let (save, cancel) = footer_buttons(&l, content_view);
+        assert_eq!(
+            (save.left, save.top, save.right, save.bottom),
+            (592, 1048, 784, 1112)
+        );
+        assert_eq!(
+            (cancel.left, cancel.top, cancel.right, cancel.bottom),
+            (800, 1048, 992, 1112)
+        );
+        assert!(save.bottom <= viewport && cancel.bottom <= viewport);
+
+        let more = layout(192, 2);
+        let (_, more_view, more_scroll) = viewport_for(&more, 1160);
+        assert_eq!(more_view, content_view);
+        assert_eq!(more_scroll, more.startup_card.bottom - more_view);
+        assert!(more_scroll > max_scroll);
+        let (more_save, more_cancel) = footer_buttons(&more, more_view);
+        assert_eq!(more_save.top, save.top);
+        assert_eq!(more_cancel.bottom, cancel.bottom);
+    }
+
+    #[test]
+    fn normal_scales_fit_without_scrolling() {
+        for dpi in [96, 120, 144] {
+            let l = layout(dpi, 0);
+            let (viewport, content_view, max_scroll) = viewport_for(&l, 1160);
+            assert_eq!(viewport, l.height, "dpi {dpi}");
+            assert_eq!(content_view, l.startup_card.bottom, "dpi {dpi}");
+            assert_eq!(max_scroll, 0, "dpi {dpi}");
         }
     }
 }

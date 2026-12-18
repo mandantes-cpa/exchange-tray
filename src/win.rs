@@ -1203,6 +1203,21 @@ pub(crate) unsafe fn dark_caption(hwnd: HWND) {
     );
 }
 
+/// Give a window's standard scrollbar the dark Explorer theme.
+pub(crate) unsafe fn dark_scrollbar(hwnd: HWND) {
+    let lib = uxtheme();
+    if lib.is_null() {
+        return;
+    }
+    let theme: FARPROC = GetProcAddress(lib, b"SetWindowTheme\0".as_ptr());
+    if theme.is_null() {
+        return;
+    }
+    let set: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 = std::mem::transmute(theme);
+    let name = widget::wide("DarkMode_Explorer");
+    set(hwnd, name.as_ptr(), null());
+}
+
 /// Put a window and its controls in Windows' dark theme.
 ///
 /// There is no documented call for this either: the theme engine reads a

@@ -29,6 +29,7 @@ pub type HBITMAP = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HMENU = *mut c_void;
 pub type HGDIOBJ = *mut c_void;
+pub type HRGN = *mut c_void;
 pub type HPEN = *mut c_void;
 pub type HKEY = *mut c_void;
 pub type HGLOBAL = *mut c_void;
@@ -53,6 +54,17 @@ pub struct MONITORINFO {
     pub rcMonitor: RECT,
     pub rcWork: RECT,
     pub dwFlags: u32,
+}
+
+#[repr(C)]
+pub struct SCROLLINFO {
+    pub cbSize: u32,
+    pub fMask: u32,
+    pub nMin: i32,
+    pub nMax: i32,
+    pub nPage: u32,
+    pub nPos: i32,
+    pub nTrackPos: i32,
 }
 
 #[repr(C)]
@@ -223,6 +235,19 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_VSCROLL: u32 = 0x0115;
+pub const SB_LINEUP: u32 = 0;
+pub const SB_LINEDOWN: u32 = 1;
+pub const SB_PAGEUP: u32 = 2;
+pub const SB_PAGEDOWN: u32 = 3;
+pub const SB_THUMBPOSITION: u32 = 4;
+pub const SB_THUMBTRACK: u32 = 5;
+pub const SB_TOP: u32 = 6;
+pub const SB_BOTTOM: u32 = 7;
+pub const SB_VERT: i32 = 1;
+pub const SIF_RANGE: u32 = 0x0001;
+pub const SIF_PAGE: u32 = 0x0002;
+pub const SIF_POS: u32 = 0x0004;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Track the pointer leaving a window, for `TrackMouseEvent`.
 pub const TME_LEAVE: u32 = 2;
@@ -512,6 +537,10 @@ extern "system" {
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn IsDialogMessageW(hwnd: HWND, msg: *mut MSG) -> BOOL;
     pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn SetScrollInfo(hwnd: HWND, bar: i32, info: *const SCROLLINFO, redraw: BOOL) -> i32;
+    pub fn ShowScrollBar(hwnd: HWND, bar: i32, show: BOOL) -> BOOL;
+    pub fn SetWindowRgn(hwnd: HWND, region: HRGN, redraw: BOOL) -> i32;
+    pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
     pub fn GetForegroundWindow() -> HWND;
     pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
     pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
@@ -584,6 +613,11 @@ extern "system" {
         src_y: i32,
         rop: u32,
     ) -> BOOL;
+    pub fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> HRGN;
+    pub fn IntersectClipRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn SetViewportOrgEx(hdc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL;
+    pub fn SaveDC(hdc: HDC) -> i32;
+    pub fn RestoreDC(hdc: HDC, saved: i32) -> BOOL;
 }
 
 #[link(name = "shell32")]
