@@ -122,6 +122,7 @@ pub struct MSG {
 }
 
 pub type WNDPROC = Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>;
+pub type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
 
 #[repr(C)]
 pub struct WNDCLASSW {
@@ -297,6 +298,9 @@ pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 /// `DwmSetWindowAttribute`: the rounded corners of a window on Windows 11.
 pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+/// `DwmGetWindowAttribute`: the window is cloaked by DWM, e.g. another virtual
+/// desktop or a suspended UWP view.
+pub const DWMWA_CLOAKED: u32 = 14;
 pub const GW_CHILD: u32 = 5;
 pub const GWL_STYLE: i32 = -16;
 pub const GWLP_WNDPROC: i32 = -4;
@@ -468,6 +472,8 @@ extern "system" {
     ) -> HWND;
     pub fn IsWindow(hwnd: HWND) -> BOOL;
     pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn IsIconic(hwnd: HWND) -> BOOL;
+    pub fn EnumWindows(proc: WNDENUMPROC, lparam: LPARAM) -> BOOL;
     pub fn WindowFromPoint(point: POINT) -> HWND;
     pub fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
     pub fn GetClassNameW(hwnd: HWND, buffer: *mut u16, length: i32) -> i32;
@@ -541,7 +547,6 @@ extern "system" {
     pub fn ShowScrollBar(hwnd: HWND, bar: i32, show: BOOL) -> BOOL;
     pub fn SetWindowRgn(hwnd: HWND, region: HRGN, redraw: BOOL) -> i32;
     pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
-    pub fn GetForegroundWindow() -> HWND;
     pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
     pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
     pub fn GetUserDefaultLocaleName(name: *mut u16, length: i32) -> i32;

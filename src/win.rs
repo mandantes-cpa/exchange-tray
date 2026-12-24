@@ -133,7 +133,7 @@ pub(crate) struct App {
     tray_added: bool,
     tooltip: HWND,
     tooltip_text: Vec<u16>,
-    /// Out of the way because the shell says a fullscreen app is up.
+    /// Out of the way because a fullscreen app covers the taskbar's monitor.
     hidden: bool,
     /// Currency list the open menu was built from, so its ids stay valid.
     menu_codes: Vec<String>,
@@ -946,20 +946,101 @@ unsafe fn ensure_on_top(a: &mut App) {
     );
 }
 
-/// Whether the foreground window covers a whole monitor. Two window calls at about
-/// 1.6 us, against 117 us for the shell's answer below, so this decides whether
-/// the question is worth asking at all. A maximized window stops at the work area
-/// and does not count; a fullscreen one, video or game, covers the monitor.
-unsafe fn foreground_fills_monitor(a: &App) -> bool {
-    let foreground = GetForegroundWindow();
-    if is_null(foreground) || foreground == a.host || foreground == a.widget {
-        return false;
+/// Windows' busy states: a fullscreen app is up, or a D3D fullscreen app is up.
+fn notification_state_fullscreen(state: u32) -> bool {
+    state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN
+}
+
+/// A window covers the whole monitor, including the taskbar band. A maximized
+/// window stops at the work area, so it does not count.
+fn covers_monitor(window: &RECT, monitor: &RECT) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
+/// The window traits that make a full-monitor window a fullscreen app rather
+/// than the desktop, a cloaked shell view, this app's own window, or a window on
+/// another monitor.
+fn fullscreen_candidate(
+    visible: bool,
+    iconic: bool,
+    cloaked: bool,
+    shell: bool,
+    own: bool,
+    window: &RECT,
+    monitor: &RECT,
+) -> bool {
+    visible && !iconic && !cloaked && !shell && !own && covers_monitor(window, monitor)
+}
+
+struct FullscreenSearch {
+    monitor: RECT,
+    host: HWND,
+    widget: HWND,
+    tooltip: HWND,
+    own_pid: u32,
+    found: bool,
+}
+
+unsafe extern "system" fn fullscreen_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let search = &mut *(lparam as *mut FullscreenSearch);
+    if search.found {
+        return 0;
+    }
+    let visible = IsWindowVisible(hwnd) != 0;
+    let iconic = IsIconic(hwnd) != 0;
+    if !visible || iconic {
+        return 1;
     }
     let mut window: RECT = std::mem::zeroed();
-    if GetWindowRect(foreground, &mut window) == 0 {
+    if GetWindowRect(hwnd, &mut window) == 0 || !covers_monitor(&window, &search.monitor) {
+        return 1;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    let own = hwnd == search.host
+        || hwnd == search.widget
+        || hwnd == search.tooltip
+        || pid == search.own_pid;
+    if fullscreen_candidate(
+        visible,
+        iconic,
+        is_cloaked(hwnd),
+        is_shell_process(hwnd),
+        own,
+        &window,
+        &search.monitor,
+    ) {
+        search.found = true;
+        0
+    } else {
+        1
+    }
+}
+
+/// Whether a visible fullscreen app covers the taskbar's monitor, wherever the
+/// keyboard focus is. `SHQueryUserNotificationState` first rejects the many
+/// covering windows that are not fullscreen apps; the window walk then asks
+/// which monitor the fullscreen app is on, so a fullscreen window on another
+/// monitor does not hide this taskbar's readout.
+unsafe fn fullscreen_on_taskbar(a: &App) -> bool {
+    let mut state: u32 = 0;
+    if SHQueryUserNotificationState(&mut state) != 0 || !notification_state_fullscreen(state) {
         return false;
     }
-    let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+    let anchor = if !is_null(a.pinned) {
+        a.pinned
+    } else if !is_null(a.owner) {
+        a.owner
+    } else {
+        a.widget
+    };
+    if is_null(anchor) {
+        return false;
+    }
+    let monitor = MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST);
     if is_null(monitor) {
         return false;
     }
@@ -968,32 +1049,21 @@ unsafe fn foreground_fills_monitor(a: &App) -> bool {
     if GetMonitorInfoW(monitor, &mut info) == 0 {
         return false;
     }
-    window.left <= info.rcMonitor.left
-        && window.top <= info.rcMonitor.top
-        && window.right >= info.rcMonitor.right
-        && window.bottom >= info.rcMonitor.bottom
-}
-
-/// Windows' answer to "is a fullscreen app on top right now", the same one it
-/// uses to hold back notifications. The taskbar itself stays visible behind a
-/// fullscreen window, so the widget cannot learn this from its own placement.
-unsafe fn shell_fullscreen(a: &App) -> bool {
-    if !foreground_fills_monitor(a) {
-        return false;
-    }
-    // Start, Search, task view and the input flyout are full-monitor windows in the
-    // shell's own processes, and the shell calls the user busy while they are open.
-    // Together that reads exactly like a fullscreen app, so the readout used to hide
-    // itself whenever the user opened Start or the notification area. Nothing that
-    // runs in one of those processes is the game or video this is meant to dodge.
-    if is_shell_process(GetForegroundWindow()) {
-        return false;
-    }
-    let mut state: u32 = 0;
-    if SHQueryUserNotificationState(&mut state) != 0 {
-        return false;
-    }
-    state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN
+    let mut own_pid: u32 = 0;
+    GetWindowThreadProcessId(a.host, &mut own_pid);
+    let mut search = FullscreenSearch {
+        monitor: info.rcMonitor,
+        host: a.host,
+        widget: a.widget,
+        tooltip: a.tooltip,
+        own_pid,
+        found: false,
+    };
+    EnumWindows(
+        Some(fullscreen_proc),
+        &mut search as *mut FullscreenSearch as LPARAM,
+    );
+    search.found
 }
 
 /// Whether a UTF-16 path names `name`, compared by the path's last segment and
@@ -1007,6 +1077,35 @@ fn ends_with_ignore_case(path: &[u16], name: &str) -> bool {
         .iter()
         .zip(name.iter())
         .all(|(c, n)| *c < 128 && (*c as u8).eq_ignore_ascii_case(n))
+}
+
+/// Whether DWM has cloaked the window, e.g. on another virtual desktop or a
+/// suspended UWP view. A cloaked window reports visible but is not on screen.
+unsafe fn is_cloaked(hwnd: HWND) -> bool {
+    let name = widget::wide("dwmapi.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return false;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"DwmGetWindowAttribute\0".as_ptr());
+    if proc.is_null() {
+        return false;
+    }
+    let call: unsafe extern "system" fn(HWND, u32, *mut c_void, u32) -> i32 =
+        std::mem::transmute(proc);
+    let mut cloaked: u32 = 0;
+    let hr = call(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        4,
+    );
+    hr == 0 && cloaked != 0
 }
 
 /// Whether the window belongs to the shell's own UI rather than to an application.
@@ -1048,7 +1147,7 @@ unsafe fn is_shell_process(hwnd: HWND) -> bool {
 /// Show or hide the readout with the shell's fullscreen state, once per change.
 unsafe fn on_state_timer(p: *mut App) {
     let a = &mut *p;
-    let full = shell_fullscreen(a);
+    let full = fullscreen_on_taskbar(a);
     if full == a.hidden {
         return;
     }
@@ -1635,7 +1734,11 @@ unsafe fn cleanup(p: *mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{age_label, arrow_at, class_is, ends_with_ignore_case};
+    use super::{
+        age_label, arrow_at, class_is, covers_monitor, ends_with_ignore_case,
+        fullscreen_candidate, notification_state_fullscreen,
+    };
+    use crate::win32::{RECT, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
 
     #[test]
     fn the_menu_says_how_long_ago_the_rate_changed() {
@@ -1710,5 +1813,65 @@ mod tests {
             "explorer.exe"
         ));
         assert!(!ends_with_ignore_case(&[], "explorer.exe"));
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn a_fullscreen_window_covers_its_monitor_not_another() {
+        let primary = rect(0, 0, 1920, 1200);
+        let full = rect(0, 0, 1920, 1200);
+        let second = rect(1920, 113, 3840, 1193);
+
+        assert!(covers_monitor(&full, &primary));
+        assert!(covers_monitor(&rect(-8, -8, 1928, 1208), &primary));
+        assert!(!covers_monitor(&second, &primary));
+        // A maximized window stops at the work area (0,0,1920,1140 here).
+        assert!(!covers_monitor(&rect(0, 0, 1920, 1140), &primary));
+    }
+
+    #[test]
+    fn hidden_cloaked_shell_and_own_windows_do_not_count() {
+        let primary = rect(0, 0, 1920, 1200);
+        let full = rect(0, 0, 1920, 1200);
+        let second = rect(1920, 113, 3840, 1193);
+
+        assert!(fullscreen_candidate(
+            true, false, false, false, false, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            false, false, false, false, false, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            true, true, false, false, false, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            true, false, true, false, false, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            true, false, false, true, false, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            true, false, false, false, true, &full, &primary
+        ));
+        assert!(!fullscreen_candidate(
+            true, false, false, false, false, &second, &primary
+        ));
+    }
+
+    #[test]
+    fn the_shell_busy_states_are_the_fullscreen_states() {
+        assert!(notification_state_fullscreen(QUNS_BUSY));
+        assert!(notification_state_fullscreen(QUNS_RUNNING_D3D_FULL_SCREEN));
+        assert!(!notification_state_fullscreen(0));
+        assert!(!notification_state_fullscreen(1));
+        assert!(!notification_state_fullscreen(4));
     }
 }
