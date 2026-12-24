@@ -960,58 +960,39 @@ fn covers_monitor(window: &RECT, monitor: &RECT) -> bool {
         && window.bottom >= monitor.bottom
 }
 
-/// The window traits that make a full-monitor window a fullscreen app rather
-/// than the desktop, a cloaked shell view, this app's own window, or a window on
-/// another monitor.
+/// The window traits that make a covering window a fullscreen app rather than
+/// the desktop, a cloaked shell view, or this app's own window. The caller has
+/// already checked that it covers the monitor.
 fn fullscreen_candidate(
     visible: bool,
     iconic: bool,
     cloaked: bool,
     shell: bool,
     own: bool,
-    window: &RECT,
-    monitor: &RECT,
 ) -> bool {
-    visible && !iconic && !cloaked && !shell && !own && covers_monitor(window, monitor)
+    visible && !iconic && !cloaked && !shell && !own
 }
 
 struct FullscreenSearch {
     monitor: RECT,
-    host: HWND,
-    widget: HWND,
-    tooltip: HWND,
     own_pid: u32,
     found: bool,
 }
 
 unsafe extern "system" fn fullscreen_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let search = &mut *(lparam as *mut FullscreenSearch);
-    if search.found {
-        return 0;
-    }
-    let visible = IsWindowVisible(hwnd) != 0;
-    let iconic = IsIconic(hwnd) != 0;
-    if !visible || iconic {
-        return 1;
-    }
     let mut window: RECT = std::mem::zeroed();
     if GetWindowRect(hwnd, &mut window) == 0 || !covers_monitor(&window, &search.monitor) {
         return 1;
     }
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
-    let own = hwnd == search.host
-        || hwnd == search.widget
-        || hwnd == search.tooltip
-        || pid == search.own_pid;
     if fullscreen_candidate(
-        visible,
-        iconic,
+        IsWindowVisible(hwnd) != 0,
+        IsIconic(hwnd) != 0,
         is_cloaked(hwnd),
         is_shell_process(hwnd),
-        own,
-        &window,
-        &search.monitor,
+        pid == search.own_pid,
     ) {
         search.found = true;
         0
@@ -1053,9 +1034,6 @@ unsafe fn fullscreen_on_taskbar(a: &App) -> bool {
     GetWindowThreadProcessId(a.host, &mut own_pid);
     let mut search = FullscreenSearch {
         monitor: info.rcMonitor,
-        host: a.host,
-        widget: a.widget,
-        tooltip: a.tooltip,
         own_pid,
         found: false,
     };
@@ -1839,31 +1817,12 @@ mod tests {
 
     #[test]
     fn hidden_cloaked_shell_and_own_windows_do_not_count() {
-        let primary = rect(0, 0, 1920, 1200);
-        let full = rect(0, 0, 1920, 1200);
-        let second = rect(1920, 113, 3840, 1193);
-
-        assert!(fullscreen_candidate(
-            true, false, false, false, false, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            false, false, false, false, false, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            true, true, false, false, false, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            true, false, true, false, false, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            true, false, false, true, false, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            true, false, false, false, true, &full, &primary
-        ));
-        assert!(!fullscreen_candidate(
-            true, false, false, false, false, &second, &primary
-        ));
+        assert!(fullscreen_candidate(true, false, false, false, false));
+        assert!(!fullscreen_candidate(false, false, false, false, false));
+        assert!(!fullscreen_candidate(true, true, false, false, false));
+        assert!(!fullscreen_candidate(true, false, true, false, false));
+        assert!(!fullscreen_candidate(true, false, false, true, false));
+        assert!(!fullscreen_candidate(true, false, false, false, true));
     }
 
     #[test]
