@@ -25,6 +25,10 @@ use crate::widget;
 const SETTINGS_CLASS: &str = "ExchangeTraySettings";
 /// The Test button's worker has an answer for the settings window.
 const WM_APP_TEST_DONE: u32 = WM_APP + 4;
+/// Shown in the Feed card while the address is empty, so a fresh install says
+/// what is still needed before the app can show a rate.
+const EMPTY_FEED_HINT: &str =
+    "You need your own rate feed. Set it up first, then paste its address here.";
 
 /// The settings window's controls. Its own range, away from the menu ids.
 const IDS_FROM: usize = 301;
@@ -173,6 +177,7 @@ pub(crate) struct Settings {
     autostart_on: bool,
     preview_line: String,
     status_kind: StatusKind,
+    status_has_text: bool,
     status_lines: usize,
     seg_code: HWND,
     seg_pair: HWND,
@@ -412,6 +417,27 @@ unsafe fn scroll_to(s: &mut Settings, next: i32) {
     }
 }
 
+/// Keep the focused control and a visible Feed status line above the footer.
+fn scroll_for_focus(
+    scroll: i32,
+    control: &RECT,
+    status_bottom: Option<i32>,
+    content_view: i32,
+) -> i32 {
+    let mut next = scroll;
+    if control.top < scroll {
+        next = control.top;
+    } else if control.bottom > scroll + content_view {
+        next = control.bottom - content_view;
+    }
+    if let Some(bottom) = status_bottom {
+        if bottom > next + content_view {
+            next = bottom - content_view;
+        }
+    }
+    next
+}
+
 unsafe fn ensure_focus_visible(s: &mut Settings) {
     let focus = GetFocus();
     if focus.is_null() {
@@ -420,13 +446,11 @@ unsafe fn ensure_focus_visible(s: &mut Settings) {
     let Some(rect) = content_control_rect(s, focus) else {
         return;
     };
-    let mut next = s.scroll;
-    if rect.top < s.scroll {
-        next = rect.top;
-    } else if rect.bottom > s.scroll + s.content_view {
-        next = rect.bottom - s.content_view;
-    }
-    scroll_to(s, next);
+    let status_bottom = s.status_has_text.then_some(s.layout.status.bottom);
+    scroll_to(
+        s,
+        scroll_for_focus(s.scroll, &rect, status_bottom, s.content_view),
+    );
 }
 
 unsafe fn scroll_wheel(s: &mut Settings, wparam: WPARAM) {
@@ -503,6 +527,10 @@ unsafe fn redraw(s: &Settings) {
     );
 }
 
+fn feed_address_missing(feed_url: &str) -> bool {
+    feed_url.trim().is_empty()
+}
+
 unsafe fn draft(s: &Settings) -> Config {
     let mut cfg = s.base.clone();
     cfg.from = s.from_code.clone();
@@ -543,6 +571,7 @@ unsafe fn set_status(s: &mut Settings, text: &str, kind: StatusKind) {
     };
     let lines = ((height + line_h - 1) / line_h).max(1) as usize;
     s.status_kind = kind;
+    s.status_has_text = !text.is_empty();
     set_text(s.status_box, text);
     if lines != s.status_lines {
         s.status_lines = lines;
@@ -639,6 +668,12 @@ unsafe fn move_segment(s: &mut Settings, delta: isize) {
 
 unsafe fn save(s: &mut Settings) {
     let next = draft(s);
+    if feed_address_missing(&next.feed_url) {
+        set_status(s, EMPTY_FEED_HINT, StatusKind::Problem);
+        SetFocus(s.feed);
+        ensure_focus_visible(s);
+        return;
+    }
     if s.autostart_on != autostart_enabled() {
         set_autostart(s.autostart_on);
     }
@@ -1230,7 +1265,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let feed_label = gfx::create_child(
         hwnd,
         "STATIC",
-        "Rate feed address",
+        "Rate feed address (required)",
         WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
         0,
         0,
@@ -1285,6 +1320,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
         autostart_on,
         preview_line: String::new(),
         status_kind: StatusKind::Neutral,
+        status_has_text: false,
         status_lines: 1,
         seg_code,
         seg_pair,
@@ -1345,6 +1381,9 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     EnableWindow(s.dec_plus, (s.decimals < 8) as BOOL);
     let cfg = draft(s);
     s.preview_line = (*p).shared.preview(&cfg);
+    if feed_address_missing(&s.base.feed_url) {
+        set_status(s, EMPTY_FEED_HINT, StatusKind::Neutral);
+    }
 
     // Centre it on the taskbar's monitor, where the readout is.
     let mut window: RECT = std::mem::zeroed();
@@ -1472,7 +1511,9 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{footer_buttons, layout, viewport_for, Layout};
+    use super::{
+        feed_address_missing, footer_buttons, layout, scroll_for_focus, viewport_for, Layout,
+    };
     use crate::ui::theme::scale;
 
     fn contains(outer: &crate::win32::RECT, inner: &crate::win32::RECT) -> bool {
@@ -1480,6 +1521,30 @@ mod tests {
             && inner.top >= outer.top
             && inner.right <= outer.right
             && inner.bottom <= outer.bottom
+    }
+
+    #[test]
+    fn an_empty_feed_address_needs_the_hint_and_guard() {
+        assert!(feed_address_missing(""));
+        assert!(feed_address_missing("   "));
+        assert!(!feed_address_missing(
+            "https://example.invalid/v1/key/rate"
+        ));
+    }
+
+    #[test]
+    fn the_empty_feed_hint_scrolls_into_view_at_200_percent() {
+        let l = layout(192, 0);
+        let (_, content_view, max_scroll) = viewport_for(&l, 1053);
+        let next = scroll_for_focus(0, &l.feed_field, Some(l.status.bottom), content_view);
+        assert_eq!(next, 203);
+        assert!(next <= max_scroll);
+        assert!(l.feed_field.top - next >= 0);
+        assert!(l.feed_field.bottom - next <= content_view);
+        assert!(l.status.top - next >= 0);
+        assert!(l.status.bottom - next <= content_view);
+        // With no status line, only the focused field needs to be visible.
+        assert_eq!(scroll_for_focus(0, &l.feed_field, None, content_view), 159);
     }
 
     #[test]
