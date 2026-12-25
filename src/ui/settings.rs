@@ -1192,6 +1192,14 @@ unsafe extern "system" fn settings_proc(
                     set_text(s.autostart, &name);
                     InvalidateRect(s.autostart, std::ptr::null(), 0);
                 }
+                // Keep the feed warning in step with a field the user is editing.
+                IDS_FEED if notification == EN_CHANGE => {
+                    if gfx::control_text(s.feed).trim().is_empty() {
+                        set_status(s, EMPTY_FEED_HINT, StatusKind::Problem);
+                    } else if s.status_kind == StatusKind::Problem {
+                        set_status(s, "", StatusKind::Neutral);
+                    }
+                }
                 IDS_TEST if notification == BN_CLICKED => start_test(s),
                 _ => {}
             }
@@ -1653,7 +1661,7 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let cfg = draft(s);
     s.preview_line = (*p).shared.preview(&cfg);
     if feed_address_missing(&s.base.feed_url) {
-        set_status(s, EMPTY_FEED_HINT, StatusKind::Neutral);
+        set_status(s, EMPTY_FEED_HINT, StatusKind::Problem);
     }
 
     // Centre it on the taskbar's monitor, where the readout is.
