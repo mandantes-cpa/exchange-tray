@@ -104,7 +104,8 @@ paste it there.
 **Save** keeps the changes; **Cancel** leaves the settings as they were.
 
 **Hover over the readout** to see the rate, when Wise made the quote, whether the connection is live,
-and any problem that needs your attention.
+and any problem that needs your attention. On a weekend, an old quote also says **Market closed**.
+This is a simple guess: exact market hours and public holidays are not checked.
 
 **A dot after the number** (`PHP 64.09·`) means the number can no longer be trusted: the connection
 to the feed has been down for more than ten minutes. A rate that holds still for a whole weekend is

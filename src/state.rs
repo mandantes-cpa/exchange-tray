@@ -343,6 +343,7 @@ impl Shared {
             link.status(),
             stale,
             full_error.as_deref(),
+            now,
         );
         Display { line, tooltip }
     }

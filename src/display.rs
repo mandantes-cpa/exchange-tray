@@ -102,7 +102,18 @@ pub fn line(
     text
 }
 
+/// How old a weekend quote must be before the tooltip calls the market closed.
+const MARKET_OLD: u64 = 2 * 3600;
+
+/// Saturday or Sunday by the UTC clock.
+fn is_weekend(unix: u64) -> bool {
+    // 1970-01-01 was a Thursday, so day 0 maps to 4 with Sunday as 0.
+    let weekday = (unix / 86_400 + 4) % 7;
+    weekday == 0 || weekday == 6
+}
+
 /// Tooltip text: the number, where it came from, when, and any problem.
+#[allow(clippy::too_many_arguments)]
 pub fn tooltip(
     base: &str,
     quote: &str,
@@ -112,6 +123,7 @@ pub fn tooltip(
     status: &str,
     stale: Option<&str>,
     error: Option<&str>,
+    now: u64,
 ) -> String {
     let pair = format!(
         "{}/{}",
@@ -126,6 +138,9 @@ pub fn tooltip(
     parts.push("Wise mid-market rate, from your rate feed".to_string());
     if let Some(at) = stamp {
         parts.push(format!("as of {}", fmt_utc(at)));
+        if is_weekend(now) && now.saturating_sub(at) > MARKET_OLD {
+            parts.push("Market closed".to_string());
+        }
     }
     parts.push(status.to_string());
     if let Some(reason) = stale {
@@ -188,6 +203,7 @@ mod tests {
             "live",
             None,
             None,
+            1_797_165_782,
         );
         assert_eq!(
             text,
@@ -198,9 +214,62 @@ mod tests {
     #[test]
     fn the_tooltip_keeps_a_problem_inside_its_limit() {
         let reason = "x".repeat(400);
-        let text = tooltip("USD", "PHP", None, 2, None, "waiting", Some("stale"), Some(&reason));
+        let text = tooltip("USD", "PHP", None, 2, None, "waiting", Some("stale"), Some(&reason), 0);
         assert!(text.len() <= 250, "{}", text.len());
         assert!(text.starts_with("USD/PHP —"), "{text}");
+    }
+
+    #[test]
+    fn a_weekend_quote_that_is_old_says_the_market_is_closed() {
+        // 2026-12-12 00:00 UTC is a Saturday.
+        let saturday = 1_797_033_600;
+        let friday_quote = saturday - 3 * 3600;
+        let text = tooltip(
+            "USD",
+            "PHP",
+            Some(64.09),
+            2,
+            Some(friday_quote),
+            "live",
+            None,
+            None,
+            saturday,
+        );
+        assert!(
+            text.contains(" · Market closed · live"),
+            "{text}"
+        );
+
+        // A fresh quote on the weekend does not say it.
+        let fresh = tooltip(
+            "USD", "PHP", Some(64.09), 2, Some(saturday), "live", None, None, saturday + 60,
+        );
+        assert!(!fresh.contains("Market closed"), "{fresh}");
+
+        // An old quote on a weekday does not say it.
+        let monday = 1_797_249_600; // 2026-12-14 12:00 UTC
+        let weekday = tooltip(
+            "USD",
+            "PHP",
+            Some(64.09),
+            2,
+            Some(monday - 3 * 3600),
+            "live",
+            None,
+            None,
+            monday,
+        );
+        assert!(!weekday.contains("Market closed"), "{weekday}");
+    }
+
+    #[test]
+    fn the_weekend_is_saturday_and_sunday_in_utc() {
+        // 2026-12-12 00:00 UTC is a Saturday.
+        let saturday = 1_797_033_600;
+        assert!(!is_weekend(saturday - 1));
+        assert!(is_weekend(saturday));
+        assert!(is_weekend(saturday + 86_400));
+        assert!(!is_weekend(saturday + 2 * 86_400));
     }
 
     #[test]
