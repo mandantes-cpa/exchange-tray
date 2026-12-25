@@ -59,7 +59,11 @@ pub(crate) unsafe fn app_icon(size: i32) -> HICON {
 
 fn about_text() -> String {
     format!(
-        "Exchange Tray {}\n\nRate: the Wise mid-market rate, from your own rate feed - a \
+        "Exchange Tray {}\n\n\
+Exchange Tray shows one exchange rate in the Windows taskbar, next to the clock. Hover over the \
+readout to see where the rate came from and when it was quoted. Click it to change the pair or \
+open Settings.\n\n\
+Rate: the Wise mid-market rate, from your own rate feed - a \
 Cloudflare Worker you deploy once. Cloudflare checks the rate every minute and tells this app \
 only when the rate changed, so the app never asks Wise itself. Mid-market is the rate before any \
 fee, not what a transfer would fetch.\n\n\
@@ -1164,7 +1168,7 @@ unsafe fn on_dpi(p: *mut App, wparam: WPARAM) {
 
 /// A window with a title, some text and one button, in the app's own theme.
 unsafe fn notice(p: *mut App, title: &str, text: &str) {
-    let _ = crate::ui::prompt::prompt(p, title, text, false);
+    crate::ui::prompt::prompt(p, title, text);
 }
 
 unsafe fn on_tray(p: *mut App, event: u32) {
@@ -1660,7 +1664,7 @@ unsafe fn on_command(p: *mut App, id: usize) {
         }
         ID_AUTOSTART => set_autostart(!autostart_enabled()),
         ID_ABOUT => {
-            notice(p, "About Exchange Tray", &about_text());
+            crate::ui::prompt::about(p, "About Exchange Tray", &about_text());
         }
         ID_EXIT => {
             let host = (*p).host;
@@ -1737,7 +1741,7 @@ pub(crate) unsafe fn set_autostart(enabled: bool) {
     }
 }
 
-unsafe fn copy_text(text: &str) {
+pub(crate) unsafe fn copy_text(text: &str) {
     if text.is_empty() || OpenClipboard(no_hwnd()) == 0 {
         return;
     }

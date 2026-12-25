@@ -87,7 +87,7 @@ paste it there.
 | **Feed status in browser** | Opens the feed's status page: the watched pairs and the time of the last check. |
 | **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
 | **Start with Windows** | Starts the app automatically when you sign in. |
-| **About** / **Exit** | Shows the version and where the number comes from, or closes the app. |
+| **About** / **Exit** | Shows what the app does, the version and the file locations, with buttons to copy the text or open the config and log folders; **Exit** closes the app. |
 
 **Settings** opens one window with every setting:
 

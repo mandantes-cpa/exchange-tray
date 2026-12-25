@@ -354,6 +354,9 @@ pub const LBS_HASSTRINGS: u32 = 0x0040;
 pub const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
 pub const ES_AUTOHSCROLL: u32 = 0x0080;
+pub const ES_MULTILINE: u32 = 0x0004;
+pub const ES_READONLY: u32 = 0x0800;
+pub const ES_NOHIDESEL: u32 = 0x0100;
 /// The window draws the whole button in `WM_DRAWITEM`.
 pub const BS_OWNERDRAW: u32 = 0x0000_000B;
 pub const SS_CENTER: u32 = 0x0000_0001;
@@ -366,6 +369,7 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 /// `EM_SETMARGINS`: the left and right padding inside a single-line edit.
 pub const EM_SETMARGINS: u32 = 0x00D3;
+pub const EM_GETLINECOUNT: u32 = 0x00BA;
 pub const EC_LEFTMARGIN: usize = 0x0001;
 pub const EC_RIGHTMARGIN: usize = 0x0002;
 pub const BN_CLICKED: u32 = 0;

@@ -1,6 +1,6 @@
-//! The small prompt window: a title, some text and one or two buttons, with a
-//! field when the caller needs an answer. The About box and the feed status
-//! error use it too.
+//! The small prompt window: a title, some text and one button, or the About
+//! box with selectable text and buttons to copy it or open the folders. The
+//! feed status error uses it too.
 
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -8,31 +8,34 @@ use crate::ui::controls::{self, Face};
 use crate::ui::gfx::{self, r};
 use crate::ui::theme::{scale, Fonts, Theme};
 use crate::win::{
-    app_icon, dark_caption, is_null, no_hmenu, no_hwnd, rounded_corners, system_is_light, App,
+    app_icon, copy_text, dark_caption, is_null, no_hmenu, no_hwnd, rounded_corners,
+    system_is_light, App,
 };
 use crate::win32::*;
 use crate::widget;
 
 const PROMPT_CLASS: &str = "ExchangeTrayPrompt";
-const ID_EDIT: usize = 100;
+const ID_COPY: usize = 101;
+const ID_OPEN_CONFIG: usize = 102;
+const ID_OPEN_LOG: usize = 103;
 
 static PROMPT: AtomicPtr<Prompt> = AtomicPtr::new(std::ptr::null_mut());
 
 struct Prompt {
     hwnd: HWND,
     body_box: HWND,
-    edit: HWND,
-    save: HWND,
-    cancel: HWND,
+    ok: HWND,
+    open_config: HWND,
+    open_log: HWND,
+    copy_button: HWND,
+    about: bool,
     dpi: u32,
     theme: Theme,
     fonts: Fonts,
-    brush_edit: HBRUSH,
     brush_window: HBRUSH,
     title: String,
     text: String,
     body_height: i32,
-    answer: Option<String>,
 }
 
 struct PromptLayout {
@@ -40,53 +43,50 @@ struct PromptLayout {
     height: i32,
     title: RECT,
     body: RECT,
-    field: RECT,
-    save: RECT,
-    cancel: RECT,
+    ok: RECT,
+    open_config: RECT,
+    open_log: RECT,
+    copy: RECT,
 }
 
-fn layout(dpi: u32, has_field: bool, body_height: i32) -> PromptLayout {
+fn layout(dpi: u32, about: bool, body_height: i32) -> PromptLayout {
     let u = |px: i32| scale(px, dpi);
     let width = u(420);
     let title = r(u(24), u(24), u(396), u(52));
     let body_h = body_height.max(u(20));
     let body = r(u(24), u(64), u(396), u(64) + body_h);
+    let none = r(0, 0, 0, 0);
 
-    let (field, buttons_y) = if has_field {
-        let top = body.bottom + u(16);
-        let field = r(u(24), top, u(396), top + u(32));
-        (field, field.bottom + u(24))
-    } else {
-        (r(0, 0, 0, 0), body.bottom + u(24))
-    };
+    if about {
+        let row1 = body.bottom + u(16);
+        let open_config = r(u(24), row1, u(172), row1 + u(32));
+        let open_log = r(u(180), row1, u(304), row1 + u(32));
+        let row2 = row1 + u(40);
+        let ok = r(u(316), row2, u(396), row2 + u(32));
+        let copy = r(u(228), row2, u(308), row2 + u(32));
+        return PromptLayout {
+            width,
+            height: row2 + u(56),
+            title,
+            body,
+            ok,
+            open_config,
+            open_log,
+            copy,
+        };
+    }
 
-    let button_w = u(80);
-    let button_h = u(32);
-    let right = u(396);
-    let cancel = if has_field {
-        r(right - button_w, buttons_y, right, buttons_y + button_h)
-    } else {
-        r(0, 0, 0, 0)
-    };
-    let save = if has_field {
-        r(
-            cancel.left - u(8) - button_w,
-            buttons_y,
-            cancel.left - u(8),
-            buttons_y + button_h,
-        )
-    } else {
-        r(right - button_w, buttons_y, right, buttons_y + button_h)
-    };
-    let height = buttons_y + button_h + u(24);
+    let buttons_y = body.bottom + u(24);
+    let ok = r(u(316), buttons_y, u(396), buttons_y + u(32));
     PromptLayout {
         width,
-        height,
+        height: buttons_y + u(56),
         title,
         body,
-        field,
-        save,
-        cancel,
+        ok,
+        open_config: none,
+        open_log: none,
+        copy: none,
     }
 }
 
@@ -94,44 +94,74 @@ unsafe fn measure_body(s: &Prompt) -> i32 {
     if s.text.is_empty() {
         return scale(20, s.dpi);
     }
+    if s.about {
+        // Give the edit its final width, then ask it how many lines the text
+        // takes in its own wrapping, so the height fits every line.
+        let l = layout(s.dpi, true, 0);
+        let probe = s.body_height.max(scale(20, s.dpi));
+        gfx::place(
+            s.body_box,
+            r(l.body.left, l.body.top, l.body.right, l.body.top + probe),
+        );
+        let lines = SendMessageW(s.body_box, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+        let dc = GetDC(s.body_box);
+        let line = if dc.is_null() {
+            scale(20, s.dpi)
+        } else {
+            let height = gfx::line_height(dc, s.fonts.body);
+            ReleaseDC(s.body_box, dc);
+            if height > 0 {
+                height
+            } else {
+                scale(20, s.dpi)
+            }
+        };
+        return (lines * line + scale(8, s.dpi)).max(scale(20, s.dpi));
+    }
     let dc = GetDC(s.hwnd);
     if dc.is_null() {
         return scale(20, s.dpi);
     }
-    let width = scale(372, s.dpi).max(1);
-    let height = gfx::wrapped_height(dc, s.fonts.body, &s.text, width);
+    let height = gfx::wrapped_height(dc, s.fonts.body, &s.text, scale(372, s.dpi).max(1));
     ReleaseDC(s.hwnd, dc);
     height.max(scale(20, s.dpi))
 }
 
-unsafe fn apply_fonts(s: &Prompt) {
-    for (control, font) in [(s.body_box, s.fonts.body), (s.edit, s.fonts.body)] {
-        if !is_null(control) {
-            SendMessageW(control, WM_SETFONT, font as usize, 1);
-        }
-    }
-}
-
 unsafe fn apply_layout(s: &mut Prompt) {
     s.body_height = measure_body(s);
-    let has_field = !is_null(s.edit);
-    let l = layout(s.dpi, has_field, s.body_height);
+    let l = layout(s.dpi, s.about, s.body_height);
     gfx::place(s.body_box, l.body);
-    if has_field {
-        controls::place_field(s.edit, l.field, s.dpi, s.fonts.body);
-    }
-    gfx::place(s.save, l.save);
-    if !s.cancel.is_null() {
-        gfx::place(s.cancel, l.cancel);
+    gfx::place(s.ok, l.ok);
+    for (control, rect) in [
+        (s.open_config, l.open_config),
+        (s.open_log, l.open_log),
+        (s.copy_button, l.copy),
+    ] {
+        if !control.is_null() {
+            gfx::place(control, rect);
+        }
     }
     gfx::fit_client(s.hwnd, l.width, l.height);
 }
 
-unsafe fn accept(s: &mut Prompt) {
-    if !is_null(s.edit) {
-        s.answer = Some(gfx::control_text(s.edit).trim().to_string());
-    }
-    DestroyWindow(s.hwnd);
+/// A multiline edit only starts a new line at CRLF, so normalise the text for it.
+fn edit_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Open a folder in Explorer, making it first if the app has not written there yet.
+unsafe fn open_folder(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    let operation = widget::wide("open");
+    let folder = widget::wide(&path.display().to_string());
+    ShellExecuteW(
+        no_hwnd(),
+        operation.as_ptr(),
+        folder.as_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
 }
 
 unsafe fn paint(s: &Prompt, target: HDC) {
@@ -141,7 +171,7 @@ unsafe fn paint(s: &Prompt, target: HDC) {
         return;
     };
     let dc = buffer.dc();
-    let l = layout(s.dpi, !is_null(s.edit), s.body_height);
+    let l = layout(s.dpi, s.about, s.body_height);
     gfx::fill(dc, client, s.theme.window);
     gfx::text_fit(
         dc,
@@ -152,15 +182,6 @@ unsafe fn paint(s: &Prompt, target: HDC) {
         s.theme.window,
         DT_LEFT,
     );
-    if !is_null(s.edit) {
-        controls::draw_field(
-            dc,
-            l.field,
-            controls::edit_focused(s.edit),
-            &s.theme,
-            s.dpi,
-        );
-    }
     buffer.flush(target);
 }
 
@@ -183,12 +204,16 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     }
     match msg {
         WM_COMMAND => {
-            let s = &mut *state;
+            let s = &*state;
             let id = w & 0xffff;
             if id == IDOK {
-                accept(s);
-            } else if id == IDCANCEL {
                 DestroyWindow(hwnd);
+            } else if id == ID_COPY {
+                copy_text(&s.text);
+            } else if id == ID_OPEN_CONFIG {
+                open_folder(&crate::config::Config::dir());
+            } else if id == ID_OPEN_LOG {
+                open_folder(&crate::config::Config::local_dir());
             }
             0
         }
@@ -196,24 +221,39 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let s = &*state;
             let item = &*(l as *const DRAWITEMSTRUCT);
             match item.CtlID as usize {
-                IDOK => {
-                    let label = if !is_null(s.edit) { "Save" } else { "OK" };
-                    controls::draw_button(
-                        item,
-                        &s.theme,
-                        &s.fonts,
-                        Face::Primary,
-                        label,
-                        false,
-                        s.theme.window,
-                    )
-                }
-                IDCANCEL => controls::draw_button(
+                IDOK => controls::draw_button(
+                    item,
+                    &s.theme,
+                    &s.fonts,
+                    Face::Primary,
+                    "OK",
+                    false,
+                    s.theme.window,
+                ),
+                ID_COPY => controls::draw_button(
                     item,
                     &s.theme,
                     &s.fonts,
                     Face::Standard,
-                    "Cancel",
+                    "Copy",
+                    false,
+                    s.theme.window,
+                ),
+                ID_OPEN_CONFIG => controls::draw_button(
+                    item,
+                    &s.theme,
+                    &s.fonts,
+                    Face::Standard,
+                    "Open config folder",
+                    false,
+                    s.theme.window,
+                ),
+                ID_OPEN_LOG => controls::draw_button(
+                    item,
+                    &s.theme,
+                    &s.fonts,
+                    Face::Standard,
+                    "Open log folder",
                     false,
                     s.theme.window,
                 ),
@@ -236,13 +276,6 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             0
         }
-        WM_CTLCOLOREDIT => {
-            let s = &*state;
-            let dc = w as HDC;
-            SetTextColor(dc, s.theme.text);
-            SetBkColor(dc, s.theme.control);
-            s.brush_edit as LRESULT
-        }
         WM_CTLCOLORSTATIC => {
             let s = &*state;
             let dc = w as HDC;
@@ -259,8 +292,15 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 } else {
                     std::mem::zeroed()
                 };
+                let controls_list = [
+                    s.body_box,
+                    s.ok,
+                    s.open_config,
+                    s.open_log,
+                    s.copy_button,
+                ];
                 SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
-                for control in [s.body_box, s.edit, s.save, s.cancel] {
+                for control in controls_list {
                     if !is_null(control) {
                         SendMessageW(control, WM_SETREDRAW, 0, 0);
                     }
@@ -269,7 +309,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let old = s.fonts;
                 s.fonts = Fonts::new(dpi);
                 old.free();
-                apply_fonts(s);
+                SendMessageW(s.body_box, WM_SETFONT, s.fonts.body as usize, 1);
                 apply_layout(s);
                 if suggested.right > suggested.left && suggested.bottom > suggested.top {
                     SetWindowPos(
@@ -282,7 +322,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
-                for control in [s.body_box, s.edit, s.save, s.cancel] {
+                for control in controls_list {
                     if !is_null(control) {
                         SendMessageW(control, WM_SETREDRAW, 1, 0);
                     }
@@ -314,15 +354,18 @@ unsafe fn make_button(parent: HWND, text: &str, id: usize, hinst: HINSTANCE) -> 
     hwnd
 }
 
-/// A small window with a title, some text and one button, and a field when
-/// `field` is set. Returns the trimmed text (empty means "remove the token") or
-/// None when cancelled.
-pub(crate) unsafe fn prompt(
-    p: *mut App,
-    title: &str,
-    text: &str,
-    field: bool,
-) -> Option<String> {
+/// A small window with a title, some text and an OK button.
+pub(crate) unsafe fn prompt(p: *mut App, title: &str, text: &str) {
+    show(p, title, text, false);
+}
+
+/// The About window: selectable text, and buttons to copy it or open the
+/// folders that hold the config file and the log.
+pub(crate) unsafe fn about(p: *mut App, title: &str, text: &str) {
+    show(p, title, text, true);
+}
+
+unsafe fn show(p: *mut App, title: &str, text: &str, about: bool) {
     let class = widget::wide(PROMPT_CLASS);
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(prompt_proc);
@@ -346,7 +389,7 @@ pub(crate) unsafe fn prompt(
         std::ptr::null(),
     );
     if is_null(hwnd) {
-        return None;
+        return;
     }
 
     let big = app_icon(GetSystemMetrics(SM_CXICON));
@@ -365,37 +408,52 @@ pub(crate) unsafe fn prompt(
     let dark = !system_is_light();
     let theme = Theme::of(dark);
     let fonts = Fonts::new(dpi);
-    let brush_edit = CreateSolidBrush(theme.control);
     let brush_window = CreateSolidBrush(theme.window);
     let hinst = (*p).hinst;
+    let body_text = if about {
+        edit_text(text)
+    } else {
+        text.to_string()
+    };
 
-    let body_box = gfx::create_child(
-        hwnd,
-        "STATIC",
-        text,
-        WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
-        0,
-        0,
-        hinst,
-    );
-    let edit = if field {
+    let body_box = if about {
+        // A read-only edit lets the user select lines and press Ctrl+C.
         let hwnd = gfx::create_child(
             hwnd,
             "EDIT",
-            "",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            &body_text,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
             0,
-            ID_EDIT,
+            0,
             hinst,
         );
+        SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
         controls::skin_edit(hwnd);
         hwnd
     } else {
+        gfx::create_child(
+            hwnd,
+            "STATIC",
+            &body_text,
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            0,
+            0,
+            hinst,
+        )
+    };
+    let ok = make_button(hwnd, "OK", IDOK, hinst);
+    let open_config = if about {
+        make_button(hwnd, "Open config folder", ID_OPEN_CONFIG, hinst)
+    } else {
         no_hwnd()
     };
-    let save = make_button(hwnd, if field { "Save" } else { "OK" }, IDOK, hinst);
-    let cancel = if field {
-        make_button(hwnd, "Cancel", IDCANCEL, hinst)
+    let open_log = if about {
+        make_button(hwnd, "Open log folder", ID_OPEN_LOG, hinst)
+    } else {
+        no_hwnd()
+    };
+    let copy_button = if about {
+        make_button(hwnd, "Copy", ID_COPY, hinst)
     } else {
         no_hwnd()
     };
@@ -403,23 +461,23 @@ pub(crate) unsafe fn prompt(
     let state = Box::new(Prompt {
         hwnd,
         body_box,
-        edit,
-        save,
-        cancel,
+        ok,
+        open_config,
+        open_log,
+        copy_button,
+        about,
         dpi,
         theme,
         fonts,
-        brush_edit,
         brush_window,
         title: title.to_string(),
-        text: text.to_string(),
+        text: body_text,
         body_height: 0,
-        answer: None,
     });
     let raw = Box::into_raw(state);
     PROMPT.store(raw, Ordering::Relaxed);
     let s = &mut *raw;
-    apply_fonts(s);
+    SendMessageW(s.body_box, WM_SETFONT, s.fonts.body as usize, 1);
     apply_layout(s);
 
     // Centre it on the readout's monitor, where the settings window sits.
@@ -458,10 +516,10 @@ pub(crate) unsafe fn prompt(
     controls::set_keyboard_nav(false);
     ShowWindow(hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd);
-    if !is_null(s.edit) {
-        SetFocus(s.edit);
+    if about {
+        SetFocus(s.body_box);
     } else {
-        SetFocus(s.save);
+        SetFocus(s.ok);
     }
 
     let mut msg: MSG = std::mem::zeroed();
@@ -471,10 +529,9 @@ pub(crate) unsafe fn prompt(
             if key == VK_TAB {
                 controls::set_keyboard_nav(true);
             }
-            let ptr = PROMPT.load(Ordering::Relaxed);
-            if !ptr.is_null() {
+            if !PROMPT.load(Ordering::Relaxed).is_null() {
                 if key == VK_RETURN {
-                    accept(&mut *ptr);
+                    DestroyWindow(hwnd);
                     continue;
                 }
                 if key == VK_ESCAPE {
@@ -497,17 +554,81 @@ pub(crate) unsafe fn prompt(
     }
 
     let raw = PROMPT.swap(std::ptr::null_mut(), Ordering::Relaxed);
-    if raw.is_null() {
-        None
-    } else {
+    if !raw.is_null() {
         let state = Box::from_raw(raw);
-        let answer = state.answer.clone();
         state.fonts.free();
-        for brush in [state.brush_edit, state.brush_window] {
-            if !is_null(brush) {
-                DeleteObject(brush as HGDIOBJ);
-            }
+        if !is_null(state.brush_window) {
+            DeleteObject(state.brush_window as HGDIOBJ);
         }
-        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::layout;
+    use crate::ui::theme::scale;
+    use crate::win32::RECT;
+
+    fn inside(outer: RECT, inner: RECT) -> bool {
+        inner.left >= outer.left
+            && inner.top >= outer.top
+            && inner.right <= outer.right
+            && inner.bottom <= outer.bottom
+    }
+
+    #[test]
+    fn the_about_buttons_fit_inside_the_window_at_every_scale() {
+        for dpi in [96, 120, 144, 192] {
+            let l = layout(dpi, true, scale(120, dpi));
+            let page = RECT {
+                left: 0,
+                top: 0,
+                right: l.width,
+                bottom: l.height,
+            };
+            for rect in [
+                l.title,
+                l.body,
+                l.open_config,
+                l.open_log,
+                l.copy,
+                l.ok,
+            ] {
+                let shown = format!(
+                    "{dpi} dpi: {},{}..{},{} deep",
+                    rect.left, rect.top, rect.right, rect.bottom
+                );
+                assert!(inside(page, rect), "{shown}");
+                if dpi == 96 {
+                    assert_eq!(rect.left % 4, 0, "{shown}");
+                    assert_eq!(rect.top % 4, 0, "{shown}");
+                }
+            }
+            let button_h = scale(32, dpi);
+            assert_eq!(l.ok.bottom - l.ok.top, button_h);
+            assert_eq!(l.copy.bottom - l.copy.top, button_h);
+            assert_eq!(l.open_config.bottom - l.open_config.top, button_h);
+            assert_eq!(l.open_log.bottom - l.open_log.top, button_h);
+            assert!(l.body.bottom <= l.open_config.top);
+            assert!(l.open_config.right <= l.open_log.left);
+            assert!(l.open_config.bottom <= l.copy.top);
+            assert!(l.copy.right <= l.ok.left);
+            assert_eq!(l.body.right - l.body.left, scale(372, dpi));
+        }
+    }
+
+    #[test]
+    fn edit_lines_use_crlf_without_doubling() {
+        assert_eq!(super::edit_text("a\nb"), "a\r\nb");
+        assert_eq!(super::edit_text("a\r\nb\r\n"), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn a_notice_keeps_its_single_ok_button_and_no_folder_buttons() {
+        let l = layout(96, false, 80);
+        assert_eq!(l.width, 420);
+        assert_eq!(l.height, 64 + 80 + 24 + 32 + 24);
+        assert_eq!(l.ok.right, 396);
+        assert_eq!((l.open_config.right, l.open_log.right, l.copy.right), (0, 0, 0));
     }
 }
