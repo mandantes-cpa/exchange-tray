@@ -1250,6 +1250,33 @@ unsafe fn watch_session(hwnd: HWND) {
     call(hwnd, NOTIFY_FOR_THIS_SESSION);
 }
 
+/// Compute the window rectangle for a wanted client size at `dpi`.
+pub(crate) unsafe fn adjust_window_rect_for_dpi(
+    rect: &mut RECT,
+    style: u32,
+    menu: BOOL,
+    ex_style: u32,
+    dpi: u32,
+) -> bool {
+    let name = widget::wide("user32.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return false;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"AdjustWindowRectExForDpi\0".as_ptr());
+    if proc.is_null() {
+        return false;
+    }
+    let call: unsafe extern "system" fn(*mut RECT, u32, BOOL, u32, u32) -> BOOL =
+        std::mem::transmute(proc);
+    call(rect, style, menu, ex_style, dpi) != 0
+}
+
 /// Give a window's title bar the dark caption.
 ///
 /// dwmapi is not in the GNU import libraries this project links against, so the
@@ -1356,9 +1383,34 @@ unsafe fn darken_tree(hwnd: HWND, allow: FARPROC, theme: FARPROC) {
     }
 }
 
-/// Round the corners of a window on Windows 11. On an older Windows the call
-/// fails and the window keeps its square frame.
-pub(crate) unsafe fn rounded_corners(hwnd: HWND) {
+/// The effective DPI of a monitor, when the system exposes it.
+pub(crate) unsafe fn dpi_for_monitor(monitor: HMONITOR) -> Option<u32> {
+    let name = widget::wide("shcore.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return None;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"GetDpiForMonitor\0".as_ptr());
+    if proc.is_null() {
+        return None;
+    }
+    let call: unsafe extern "system" fn(HMONITOR, u32, *mut u32, *mut u32) -> i32 =
+        std::mem::transmute(proc);
+    let mut x: u32 = 0;
+    let mut y: u32 = 0;
+    if call(monitor, 0, &mut x, &mut y) == 0 && x != 0 {
+        Some(x)
+    } else {
+        None
+    }
+}
+
+unsafe fn corner_preference(hwnd: HWND, preference: i32) {
     let name = widget::wide("dwmapi.dll");
     let lib = GetModuleHandleW(name.as_ptr());
     let lib = if lib.is_null() {
@@ -1375,14 +1427,45 @@ pub(crate) unsafe fn rounded_corners(hwnd: HWND) {
     }
     let call: unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32 =
         std::mem::transmute(proc);
-    // DWMWCP_ROUND: the rounded corners of every Windows 11 window.
-    let round: i32 = 2;
     call(
         hwnd,
         DWMWA_WINDOW_CORNER_PREFERENCE,
-        &round as *const i32 as *const c_void,
+        &preference as *const i32 as *const c_void,
         4,
     );
+}
+
+/// Round the corners of a window on Windows 11. On an older Windows the call
+/// fails and the window keeps its square frame.
+pub(crate) unsafe fn rounded_corners(hwnd: HWND) {
+    // DWMWCP_ROUND: the rounded corners of every Windows 11 window.
+    corner_preference(hwnd, 2);
+}
+
+pub(crate) unsafe fn square_corners(hwnd: HWND) {
+    // DWMWCP_DONOTROUND: a snapshot must cover its whole rectangle.
+    corner_preference(hwnd, 1);
+}
+
+/// Wait for DWM to finish composing what is queued, so a covering snapshot is
+/// removed only after the window under it is already in the composed frame.
+pub(crate) unsafe fn flush_composition() {
+    let name = widget::wide("dwmapi.dll");
+    let lib = GetModuleHandleW(name.as_ptr());
+    let lib = if lib.is_null() {
+        LoadLibraryW(name.as_ptr())
+    } else {
+        lib
+    };
+    if lib.is_null() {
+        return;
+    }
+    let proc: FARPROC = GetProcAddress(lib, b"DwmFlush\0".as_ptr());
+    if proc.is_null() {
+        return;
+    }
+    let call: unsafe extern "system" fn() -> i32 = std::mem::transmute(proc);
+    call();
 }
 
 /// Tell the theme engine whether the app's menus are dark.

@@ -23,6 +23,8 @@ use crate::win32::*;
 use crate::widget;
 
 const SETTINGS_CLASS: &str = "ExchangeTraySettings";
+const SNAPSHOT_CLASS: &str = "ExchangeTraySettingsSnapshot";
+const SNAPSHOT_TIMER: usize = 0x534E_4150;
 /// The Test button's worker has an answer for the settings window.
 const WM_APP_TEST_DONE: u32 = WM_APP + 4;
 /// Shown in the Feed card while the address is empty, so a fresh install says
@@ -200,33 +202,16 @@ pub(crate) struct Settings {
     scroll: i32,
     content_view: i32,
     max_scroll: i32,
+    hinst: HINSTANCE,
+    dpi_changing: bool,
+    snapshot: HWND,
+    snapshot_shown: bool,
     test_result: Arc<Mutex<Option<(bool, String)>>>,
     testing: bool,
     result: Option<Config>,
 }
 
 pub(crate) static SETTINGS: AtomicPtr<Settings> = AtomicPtr::new(std::ptr::null_mut());
-
-fn control_list(s: &Settings) -> [HWND; 16] {
-    [
-        s.from,
-        s.swap,
-        s.to,
-        s.seg_code,
-        s.seg_pair,
-        s.seg_signs,
-        s.dec_minus,
-        s.dec_plus,
-        s.trend,
-        s.feed_label,
-        s.feed,
-        s.test,
-        s.status_box,
-        s.autostart,
-        s.save,
-        s.cancel,
-    ]
-}
 
 fn toggle_name(name: &str, on: bool) -> String {
     format!("{name}: {}", if on { "on" } else { "off" })
@@ -518,12 +503,80 @@ unsafe fn apply_layout(s: &mut Settings) {
     gfx::fit_client(s.hwnd, l.width, viewport);
 }
 
+unsafe extern "system" fn collect_monitor(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _clip: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    let monitors = &mut *(data as *mut Vec<HMONITOR>);
+    monitors.push(monitor);
+    1
+}
+
+/// Which DPI Windows will choose for a window moved to `(left, top)`.
+unsafe fn predicted_dpi(hwnd: HWND, s: &Settings, left: i32, top: i32) -> Option<u32> {
+    let mut monitors: Vec<HMONITOR> = Vec::new();
+    EnumDisplayMonitors(
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        Some(collect_monitor),
+        &mut monitors as *mut Vec<HMONITOR> as LPARAM,
+    );
+    let extra = s.status_lines.saturating_sub(1);
+    for monitor in monitors {
+        let Some(dpi) = crate::win::dpi_for_monitor(monitor) else {
+            continue;
+        };
+        let l = layout(dpi, extra);
+        let (outer_w, outer_h) = window_size_for_client(hwnd, dpi, l.width, l.height);
+        let point = POINT {
+            x: left + outer_w / 2,
+            y: top + outer_h / 2,
+        };
+        if MonitorFromPoint(point, MONITOR_DEFAULTTONULL) == monitor {
+            return Some(dpi);
+        }
+    }
+    None
+}
+
+/// Outer window size for a wanted client area at `dpi`.
+unsafe fn window_size_for_client(hwnd: HWND, dpi: u32, width: i32, height: i32) -> (i32, i32) {
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let mut rect = r(0, 0, width, height);
+    if crate::win::adjust_window_rect_for_dpi(&mut rect, style, 0, ex_style, dpi) {
+        return (
+            (rect.right - rect.left).max(width),
+            (rect.bottom - rect.top).max(height),
+        );
+    }
+    let mut outer: RECT = std::mem::zeroed();
+    let mut client: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut outer);
+    GetClientRect(hwnd, &mut client);
+    let frame_w = (outer.right - outer.left) - (client.right - client.left);
+    let frame_h = (outer.bottom - outer.top) - (client.bottom - client.top);
+    (width + frame_w, height + frame_h)
+}
+
 unsafe fn redraw(s: &Settings) {
     RedrawWindow(
         s.hwnd,
         std::ptr::null(),
         std::ptr::null_mut(),
         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+    );
+}
+
+/// Repaint during a DPI change before the snapshot cover is removed.
+unsafe fn redraw_now(s: &Settings) {
+    RedrawWindow(
+        s.hwnd,
+        std::ptr::null(),
+        std::ptr::null_mut(),
+        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
     );
 }
 
@@ -730,13 +783,7 @@ unsafe fn left_text(
     gfx::text_fit(dc, font, text, rect, color, background, DT_LEFT);
 }
 
-unsafe fn paint(s: &Settings, target: HDC) {
-    let mut client: RECT = std::mem::zeroed();
-    GetClientRect(s.hwnd, &mut client);
-    let Some(buffer) = gfx::Buffer::new(target, client.right, client.bottom) else {
-        return;
-    };
-    let dc = buffer.dc();
+unsafe fn draw_client(s: &Settings, dc: HDC, client: RECT) {
     let theme = &s.theme;
     let fonts = &s.fonts;
     let l = &s.layout;
@@ -848,7 +895,218 @@ unsafe fn paint(s: &Settings, target: HDC) {
         r(0, s.content_view, client.right, client.bottom),
         theme.window,
     );
+}
+
+unsafe fn paint(s: &Settings, target: HDC) {
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(s.hwnd, &mut client);
+    let Some(buffer) = gfx::Buffer::new(target, client.right, client.bottom) else {
+        return;
+    };
+    draw_client(s, buffer.dc(), client);
     buffer.flush(target);
+}
+
+/// Outer size the window needs at `dpi` when its top-left is `(left, top)`.
+unsafe fn desired_outer(
+    hwnd: HWND,
+    dpi: u32,
+    extra_lines: usize,
+    left: i32,
+    top: i32,
+) -> (i32, i32) {
+    let l = layout(dpi, extra_lines);
+    let (full_w, full_h) = window_size_for_client(hwnd, dpi, l.width, l.height);
+    let full_rect = r(left, top, left + full_w, top + full_h);
+    let target_monitor = MonitorFromRect(&full_rect, MONITOR_DEFAULTTONEAREST);
+    let mut work_h = i32::MAX;
+    if !target_monitor.is_null() {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(target_monitor, &mut info) != 0 {
+            work_h = info.rcWork.bottom - info.rcWork.top;
+        }
+    }
+    let frame_h = (full_h - l.height).max(0);
+    let max_client = if work_h == i32::MAX {
+        i32::MAX
+    } else {
+        (work_h - frame_h).max(0)
+    };
+    let (viewport, _, _) = viewport_for(&l, max_client);
+    window_size_for_client(hwnd, dpi, l.width, viewport)
+}
+
+unsafe fn ensure_snapshot_window(s: &mut Settings) -> HWND {
+    if !s.snapshot.is_null() {
+        return s.snapshot;
+    }
+    let class = widget::wide(SNAPSHOT_CLASS);
+    let mut wc: WNDCLASSW = std::mem::zeroed();
+    wc.lpfnWndProc = Some(DefWindowProcW);
+    wc.hInstance = s.hinst;
+    wc.lpszClassName = class.as_ptr();
+    RegisterClassW(&wc);
+    let title = widget::wide("");
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+        class.as_ptr(),
+        title.as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        10,
+        10,
+        no_hwnd(),
+        no_hmenu(),
+        s.hinst,
+        std::ptr::null(),
+    );
+    if !hwnd.is_null() {
+        crate::win::square_corners(hwnd);
+    }
+    s.snapshot = hwnd;
+    hwnd
+}
+
+/// Put an opaque picture of the old screen over the old and new window area.
+/// The real window can then change behind it; the picture is revealed only once
+/// the real window is finished.
+unsafe fn show_dpi_snapshot(s: &mut Settings, old_rect: RECT, final_rect: RECT) {
+    if s.snapshot_shown {
+        return;
+    }
+    let margin = scale(48, s.dpi);
+    let left = old_rect.left.min(final_rect.left) - margin;
+    let top = old_rect.top.min(final_rect.top) - margin;
+    let right = old_rect.right.max(final_rect.right) + margin;
+    let bottom = old_rect.bottom.max(final_rect.bottom) + margin;
+    let width = right - left;
+    let height = bottom - top;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let snap = ensure_snapshot_window(s);
+    if snap.is_null() {
+        return;
+    }
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(
+        std::ptr::null_mut(),
+        &info,
+        DIB_RGB_COLORS,
+        &mut bits,
+        std::ptr::null_mut(),
+        0,
+    );
+    if dib.is_null() || bits.is_null() {
+        return;
+    }
+    let mem = CreateCompatibleDC(std::ptr::null_mut());
+    if mem.is_null() {
+        DeleteObject(dib as HGDIOBJ);
+        return;
+    }
+    let old = SelectObject(mem, dib as HGDIOBJ);
+    let screen = GetDC(no_hwnd());
+    let mut shown = false;
+    if !screen.is_null() {
+        let captured = BitBlt(mem, 0, 0, width, height, screen, left, top, SRCCOPY);
+        ReleaseDC(no_hwnd(), screen);
+        if captured != 0 {
+            let pixels = width as usize * height as usize;
+            let raw = bits as *mut u8;
+            for i in 0..pixels {
+                *raw.add(i * 4 + 3) = 255;
+            }
+            let dst = POINT { x: left, y: top };
+            let size = SIZE { cx: width, cy: height };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA,
+            };
+            let dst_dc = GetDC(no_hwnd());
+            if !dst_dc.is_null() {
+                shown = UpdateLayeredWindow(
+                    snap,
+                    dst_dc,
+                    &dst,
+                    &size,
+                    mem,
+                    &src,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                ) != 0;
+                ReleaseDC(no_hwnd(), dst_dc);
+            }
+        }
+    }
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(dib as HGDIOBJ);
+    if shown {
+        ShowWindow(snap, SW_SHOWNOACTIVATE);
+        s.snapshot_shown = true;
+        SetTimer(s.hwnd, SNAPSHOT_TIMER, 500, std::ptr::null());
+    }
+}
+
+unsafe fn end_dpi_snapshot(s: &mut Settings) {
+    if !s.snapshot_shown {
+        return;
+    }
+    if !s.snapshot.is_null() {
+        ShowWindow(s.snapshot, SW_HIDE);
+    }
+    s.snapshot_shown = false;
+    KillTimer(s.hwnd, SNAPSHOT_TIMER);
+}
+
+/// Change the window's scale and geometry in one pass, then repaint the whole
+/// window synchronously before returning to the message loop.
+unsafe fn apply_dpi_change(s: &mut Settings, hwnd: HWND, dpi: u32, left: i32, top: i32) {
+    if dpi == 0 || dpi == s.dpi {
+        return;
+    }
+    s.dpi_changing = true;
+    let extra = s.status_lines.saturating_sub(1);
+    let (outer_w, outer_h) = desired_outer(hwnd, dpi, extra, left, top);
+    SetWindowPos(
+        hwnd,
+        no_hwnd(),
+        left,
+        top,
+        outer_w,
+        outer_h,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    let old_dpi = s.dpi;
+    s.dpi = dpi;
+    if old_dpi != 0 {
+        s.scroll = s.scroll * dpi as i32 / old_dpi as i32;
+    }
+    let old = s.fonts;
+    s.fonts = Fonts::new(dpi);
+    old.free();
+    apply_fonts(s);
+    apply_layout(s);
+    redraw_now(s);
+    if s.snapshot_shown {
+        crate::win::flush_composition();
+        end_dpi_snapshot(s);
+    }
+    s.dpi_changing = false;
 }
 
 unsafe fn make_button(parent: HWND, text: &str, id: usize, hinst: HINSTANCE) -> HWND {
@@ -1132,6 +1390,40 @@ unsafe extern "system" fn settings_proc(
             SetBkColor(dc, s.theme.card);
             s.brush_card as LRESULT
         }
+        WM_WINDOWPOSCHANGING => {
+            let s = &mut *state;
+            if l != 0 && !s.dpi_changing && IsWindowVisible(hwnd) != 0 {
+                let wp = &*(l as *const WINDOWPOS);
+                let (left, top) = if wp.flags & SWP_NOMOVE != 0 {
+                    let mut current: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut current);
+                    (current.left, current.top)
+                } else {
+                    (wp.x, wp.y)
+                };
+                if let Some(target_dpi) = predicted_dpi(hwnd, s, left, top) {
+                    if target_dpi != s.dpi {
+                        let mut old_rect: RECT = std::mem::zeroed();
+                        if GetWindowRect(hwnd, &mut old_rect) != 0 {
+                            let extra = s.status_lines.saturating_sub(1);
+                            let (outer_w, outer_h) =
+                                desired_outer(hwnd, target_dpi, extra, left, top);
+                            let final_rect =
+                                r(left, top, left + outer_w, top + outer_h);
+                            show_dpi_snapshot(s, old_rect, final_rect);
+                        }
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        WM_TIMER => {
+            if w == SNAPSHOT_TIMER {
+                let s = &mut *state;
+                end_dpi_snapshot(s);
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
         WM_DPICHANGED => {
             let dpi = (w & 0xffff) as u32;
             let s = &mut *state;
@@ -1141,41 +1433,16 @@ unsafe extern "system" fn settings_proc(
                 } else {
                     std::mem::zeroed()
                 };
-                let controls = control_list(s);
-                SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
-                for control in &controls {
-                    if !is_null(*control) {
-                        SendMessageW(*control, WM_SETREDRAW, 0, 0);
-                    }
-                }
-                let old_dpi = s.dpi;
-                s.dpi = dpi;
-                if old_dpi != 0 {
-                    s.scroll = s.scroll * dpi as i32 / old_dpi as i32;
-                }
-                let old = s.fonts;
-                s.fonts = Fonts::new(dpi);
-                old.free();
-                apply_fonts(s);
-                if suggested.right > suggested.left && suggested.bottom > suggested.top {
-                    SetWindowPos(
-                        hwnd,
-                        no_hwnd(),
-                        suggested.left,
-                        suggested.top,
-                        suggested.right - suggested.left,
-                        suggested.bottom - suggested.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
-                apply_layout(s);
-                for control in &controls {
-                    if !is_null(*control) {
-                        SendMessageW(*control, WM_SETREDRAW, 1, 0);
-                    }
-                }
-                SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
-                redraw(s);
+                let (left, top) = if suggested.right > suggested.left
+                    && suggested.bottom > suggested.top
+                {
+                    (suggested.left, suggested.top)
+                } else {
+                    let mut current: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut current);
+                    (current.left, current.top)
+                };
+                apply_dpi_change(s, hwnd, dpi, left, top);
             }
             0
         }
@@ -1343,6 +1610,10 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
         scroll: 0,
         content_view: 0,
         max_scroll: 0,
+        hinst,
+        dpi_changing: false,
+        snapshot: no_hwnd(),
+        snapshot_shown: false,
         test_result: Arc::new(Mutex::new(None)),
         testing: false,
         result: None,
@@ -1483,6 +1754,9 @@ pub(crate) unsafe fn open_settings(p: *mut App) {
     let raw = SETTINGS.swap(std::ptr::null_mut(), Ordering::Relaxed);
     if !raw.is_null() {
         let state = Box::from_raw(raw);
+        if !state.snapshot.is_null() {
+            DestroyWindow(state.snapshot);
+        }
         let result = state.result.clone();
         state.fonts.free();
         for brush in [state.brush_edit, state.brush_card] {

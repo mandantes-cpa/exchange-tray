@@ -57,6 +57,17 @@ pub struct MONITORINFO {
 }
 
 #[repr(C)]
+pub struct WINDOWPOS {
+    pub hwnd: HWND,
+    pub hwndInsertAfter: HWND,
+    pub x: i32,
+    pub y: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub flags: u32,
+}
+
+#[repr(C)]
 pub struct SCROLLINFO {
     pub cbSize: u32,
     pub fMask: u32,
@@ -220,6 +231,7 @@ pub const WM_NULL: u32 = 0x0000;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_WINDOWPOSCHANGING: u32 = 0x0046;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -303,6 +315,7 @@ pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub const DWMWA_CLOAKED: u32 = 14;
 pub const GW_CHILD: u32 = 5;
 pub const GWL_STYLE: i32 = -16;
+pub const GWL_EXSTYLE: i32 = -20;
 pub const GWLP_WNDPROC: i32 = -4;
 pub const GWLP_USERDATA: i32 = -21;
 pub const WM_SETICON: u32 = 0x0080;
@@ -319,11 +332,13 @@ pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 pub const CS_VREDRAW: u32 = 0x0001;
 pub const CS_HREDRAW: u32 = 0x0002;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
 pub const SW_SHOW: i32 = 5;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
 
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
@@ -357,6 +372,7 @@ pub const BN_CLICKED: u32 = 0;
 pub const IDOK: usize = 1;
 pub const IDCANCEL: usize = 2;
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+pub const MONITOR_DEFAULTTONULL: u32 = 0;
 pub const GA_ROOT: u32 = 2;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -384,6 +400,7 @@ pub const TPM_BOTTOMALIGN: u32 = 0x0020;
 pub const RDW_INVALIDATE: u32 = 0x0001;
 pub const RDW_ERASE: u32 = 0x0004;
 pub const RDW_ALLCHILDREN: u32 = 0x0080;
+pub const RDW_UPDATENOW: u32 = 0x0100;
 
 pub const DT_LEFT: u32 = 0x0000;
 pub const DT_CENTER: u32 = 0x0001;
@@ -548,6 +565,14 @@ extern "system" {
     pub fn SetWindowRgn(hwnd: HWND, region: HRGN, redraw: BOOL) -> i32;
     pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
     pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
+    pub fn MonitorFromRect(rect: *const RECT, flags: u32) -> HMONITOR;
+    pub fn MonitorFromPoint(point: POINT, flags: u32) -> HMONITOR;
+    pub fn EnumDisplayMonitors(
+        hdc: HDC,
+        clip: *const RECT,
+        proc: Option<unsafe extern "system" fn(HMONITOR, HDC, *mut RECT, LPARAM) -> BOOL>,
+        data: LPARAM,
+    ) -> BOOL;
     pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
     pub fn GetUserDefaultLocaleName(name: *mut u16, length: i32) -> i32;
     pub fn GetLocaleInfoEx(locale: PCWSTR, kind: u32, data: *mut u16, length: i32) -> i32;

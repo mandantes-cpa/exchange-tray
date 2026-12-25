@@ -732,6 +732,11 @@ pub unsafe fn fit_client(hwnd: HWND, width: i32, height: i32) {
     GetWindowRect(hwnd, &mut window);
     let frame_w = (window.right - window.left) - (client.right - client.left);
     let frame_h = (window.bottom - window.top) - (client.bottom - client.top);
+    if window.right - window.left == width + frame_w
+        && window.bottom - window.top == height + frame_h
+    {
+        return;
+    }
     SetWindowPos(
         hwnd,
         crate::win::no_hwnd(),
