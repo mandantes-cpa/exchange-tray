@@ -758,6 +758,15 @@ extern "system" {
         buffer: *const c_void,
         length: u32,
     ) -> BOOL;
+    /// How many bytes of the answer are ready to read.
+    pub fn WinHttpQueryDataAvailable(handle: HINTERNET, available: *mut u32) -> BOOL;
+    /// Read part of the answer body.
+    pub fn WinHttpReadData(
+        handle: HINTERNET,
+        buffer: *mut c_void,
+        length: u32,
+        read: *mut u32,
+    ) -> BOOL;
     /// Take the connection over as a WebSocket after the server answered 101.
     pub fn WinHttpWebSocketCompleteUpgrade(request: HINTERNET, context: usize) -> HINTERNET;
     /// Block until one frame, fragment or close arrives.

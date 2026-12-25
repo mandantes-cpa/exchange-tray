@@ -88,6 +88,8 @@ paste it there.
 | **Copy USD/PHP** | Copies the rate and its details to the clipboard. |
 | **Start with Windows** | Starts the app automatically when you sign in. |
 | **About** / **Exit** | Shows what the app does, the version and the file locations, with buttons to copy the text or open the config and log folders; **Exit** closes the app. |
+| **Check for updates** | Asks GitHub for the newest release and says the answer in a small window. |
+| **Download update (vX.Y.Z)** | Appears only when a newer release exists; opens its page, where the new exe is downloaded. |
 
 **Settings** opens one window with every setting:
 
@@ -111,6 +113,10 @@ This is a simple guess: exact market hours and public holidays are not checked.
 to the feed has been down for more than ten minutes. A rate that holds still for a whole weekend is
 not marked, because a connected feed has nothing to say while the number does not change; the
 tooltip still shows when Wise made the quote.
+
+**A newer release** is looked for once at each start, with one request to GitHub's public releases
+page. It needs no account, key or setting, and it is quiet: only the menu shows the answer. Choose
+**Check for updates** to ask again; the answer arrives in a small window.
 
 **The connection is remade** when the PC wakes from sleep, when you unlock the screen, when the pair
 changes, and when you choose **Refresh now**. A dropped connection is retried at once, then after 1,

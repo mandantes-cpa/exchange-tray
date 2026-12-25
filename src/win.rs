@@ -40,6 +40,8 @@ const ID_EXIT: usize = 106;
 const ID_SETTINGS: usize = 107;
 /// Opens the feed's status page in the browser.
 const ID_FEED_STATUS: usize = 114;
+const ID_UPDATE: usize = 115;
+const ID_DOWNLOAD: usize = 116;
 
 const ID_FROM_FIRST: usize = 1000;
 const ID_TO_FIRST: usize = 2000;
@@ -264,6 +266,9 @@ pub unsafe fn run(cfg: Config, shared: Arc<Shared>, net: Net, first_run: bool) {
         crate::ui::settings::open_settings(app);
     }
 
+    // One quiet check for a newer release, after the feed has had a moment.
+    crate::update::start(host);
+
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, no_hwnd(), 0, 0) > 0 {
         TranslateMessage(&msg);
@@ -328,6 +333,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         }
         WM_APP_MENU => {
             open_menu(p);
+            0
+        }
+        crate::update::WM_APP_UPDATE => {
+            on_update(p);
             0
         }
         WM_APP_SETTINGS => {
@@ -1171,6 +1180,34 @@ unsafe fn notice(p: *mut App, title: &str, text: &str) {
     crate::ui::prompt::prompt(p, title, text);
 }
 
+/// GitHub answered the check the user asked for from the menu.
+///
+/// A check made at start says nothing: a newer version only adds the download
+/// item to the menu, so the readout stays quiet.
+unsafe fn on_update(p: *mut App) {
+    if !crate::update::take_announcement() {
+        return;
+    }
+    match crate::update::answer() {
+        Some(crate::update::Answer::Newer(tag)) => notice(
+            p,
+            "Update available",
+            &format!(
+                "Version {tag} is available. Choose Download update in the menu to open its page."
+            ),
+        ),
+        Some(crate::update::Answer::Current(tag)) => {
+            notice(p, "Up to date", &format!("You have the newest version ({tag})."))
+        }
+        Some(crate::update::Answer::Failed(problem)) => notice(
+            p,
+            "Check for updates",
+            &format!("Could not check for updates. {problem}"),
+        ),
+        None => {}
+    }
+}
+
 unsafe fn on_tray(p: *mut App, event: u32) {
     // Either button on the tray icon opens the menu; "Refresh now" lives there.
     if event == WM_LBUTTONUP || event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
@@ -1574,6 +1611,14 @@ unsafe fn open_menu(p: *mut App) {
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let about = widget::wide("About");
     AppendMenuW(menu, MF_STRING, ID_ABOUT, about.as_ptr());
+    let update = widget::wide("Check for updates");
+    AppendMenuW(menu, MF_STRING, ID_UPDATE, update.as_ptr());
+    // Only when GitHub has said there is a newer release. The menu item opens
+    // the release page, where the single exe is downloaded.
+    if let Some(tag) = crate::update::available() {
+        let download = widget::wide(&format!("Download update (v{tag})"));
+        AppendMenuW(menu, MF_STRING, ID_DOWNLOAD, download.as_ptr());
+    }
     let exit = widget::wide("Exit");
     AppendMenuW(menu, MF_STRING, ID_EXIT, exit.as_ptr());
 
@@ -1666,6 +1711,8 @@ unsafe fn on_command(p: *mut App, id: usize) {
         ID_ABOUT => {
             crate::ui::prompt::about(p, "About Exchange Tray", &about_text());
         }
+        ID_UPDATE => crate::update::check_now((*p).host),
+        ID_DOWNLOAD => crate::update::open_download(),
         ID_EXIT => {
             let host = (*p).host;
             DestroyWindow(host);

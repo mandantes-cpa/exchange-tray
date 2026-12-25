@@ -9,6 +9,7 @@ mod state;
 mod store;
 mod symbols;
 mod ui;
+mod update;
 mod widget;
 mod win32;
 mod win;

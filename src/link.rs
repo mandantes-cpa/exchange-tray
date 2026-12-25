@@ -676,7 +676,7 @@ fn refusal(status: u32) -> String {
     }
 }
 
-fn io_error(what: &str) -> String {
+pub(crate) fn io_error(what: &str) -> String {
     let code = unsafe { GetLastError() };
     let hint = match code {
         12002 => " (no answer)",
