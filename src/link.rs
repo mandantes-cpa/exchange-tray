@@ -324,6 +324,9 @@ enum Incoming {
         /// Present when the feed sends a message after every check.
         #[serde(default)]
         checked: Option<u64>,
+        /// Why the feed's last check failed, when it did.
+        #[serde(default)]
+        error: Option<String>,
     },
     #[serde(rename = "rate")]
     Rate {
@@ -343,6 +346,9 @@ enum Incoming {
     Checked {
         #[serde(default, rename = "at")]
         _at: u64,
+        /// Why the feed's last check failed, or absent when it worked.
+        #[serde(default)]
+        error: Option<String>,
     },
     #[serde(rename = "error")]
     Error { message: String },
@@ -363,6 +369,7 @@ fn handle(shared: &Shared, text: &str) {
             stamp,
             codes,
             checked,
+            error,
         } => {
             if let Some(list) = codes {
                 store::save_codes(&list, now_unix());
@@ -383,6 +390,9 @@ fn handle(shared: &Shared, text: &str) {
                 // The feed promises a message per check, so one is due within a
                 // minute. A dead cron then shows within three.
                 shared.note_check(now_unix());
+            }
+            if let Some(why) = error {
+                shared.set_error(Some(why));
             }
         }
         Incoming::Rate {
@@ -416,7 +426,12 @@ fn handle(shared: &Shared, text: &str) {
             log::note(&format!("link: the feed said: {message}"));
             shared.set_error(Some(message));
         }
-        Incoming::Checked { .. } => shared.note_check(now_unix()),
+        Incoming::Checked { error, .. } => {
+            shared.note_check(now_unix());
+            // The feed names why its last check failed, or says nothing when it
+            // worked. The tooltip shows it right after the status.
+            shared.set_error(error);
+        }
         Incoming::Pong => {}
     }
 }
@@ -701,7 +716,27 @@ mod tests {
     fn a_check_message_is_read() {
         let checked: Incoming =
             serde_json::from_str(r#"{"t":"checked","at":1797167042}"#).expect("parses");
-        assert!(matches!(checked, Incoming::Checked { .. }));
+        assert!(matches!(checked, Incoming::Checked { error: None, .. }));
+    }
+
+    #[test]
+    fn the_feeds_last_error_is_read_from_checked_and_hello() {
+        let failed: Incoming = serde_json::from_str(
+            r#"{"t":"checked","at":1797167042,"error":"Wise answered HTTP 429"}"#,
+        )
+        .expect("parses");
+        assert!(matches!(
+            failed,
+            Incoming::Checked { error: Some(ref why), .. } if why == "Wise answered HTTP 429"
+        ));
+        let hello: Incoming = serde_json::from_str(
+            r#"{"t":"hello","from":"USD","to":"PHP","error":"Wise answered HTTP 429"}"#,
+        )
+        .expect("parses");
+        assert!(matches!(
+            hello,
+            Incoming::Hello { error: Some(ref why), .. } if why == "Wise answered HTTP 429"
+        ));
     }
 
     #[test]

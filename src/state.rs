@@ -580,6 +580,26 @@ mod tests {
     }
 
     #[test]
+    fn the_tooltip_names_the_feed_error_and_drops_it_when_it_clears() {
+        let shared = shared(Some(quote(64.09, now_unix())));
+        shared.set_link(Link::Live);
+        shared.note_check(now_unix());
+        shared.set_error(Some("Wise answered HTTP 429".to_string()));
+        let shown = shared.describe(&Config::default());
+        assert!(
+            shown.tooltip.contains("live · Wise answered HTTP 429"),
+            "{}",
+            shown.tooltip
+        );
+
+        shared.set_error(None);
+        assert!(
+            !shared.describe(&Config::default()).tooltip.contains("429"),
+            "a working check clears the old reason"
+        );
+    }
+
+    #[test]
     fn the_same_error_twice_does_not_repaint() {
         let shared = shared(None);
         shared.set_error(Some("no answer from the feed".to_string()));

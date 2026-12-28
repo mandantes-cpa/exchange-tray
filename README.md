@@ -106,7 +106,9 @@ paste it there.
 **Save** keeps the changes; **Cancel** leaves the settings as they were.
 
 **Hover over the readout** to see the rate, when Wise made the quote, whether the connection is live,
-and any problem that needs your attention. On a weekend, an old quote also says **Market closed**.
+and any problem that needs your attention. When the feed's last check of Wise failed, the same line
+says why (for example `Wise answered HTTP 429`), and the reason goes when a check works again. On a
+weekend, an old quote also says **Market closed**.
 This is a simple guess: exact market hours and public holidays are not checked.
 
 **A dot after the number** (`PHP 64.09·`) means the number can no longer be trusted: the connection
@@ -185,6 +187,9 @@ Nothing else was installed — no services, no drivers, no scheduled tasks.
   the address again from the feed's README.
 - **There is a dot after the number.** The connection to the feed has been down for a while.
   Hover over the readout for the reason.
+- **The rate stopped moving.** Hover over the readout. If the feed's last check of Wise failed, the
+  tooltip gives the reason, for example `Wise answered HTTP 429`. The feed waits and tries again
+  after a short pause.
 - **The readout is hidden.** It hides itself while a full-screen game or video is playing, and comes
   back when you return to the desktop.
 - **You need the details for a bug report.** The app keeps a small log at
