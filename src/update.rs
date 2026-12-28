@@ -152,6 +152,12 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     parts(latest) > parts(current)
 }
 
+/// The version without the tag's `v`: the menu adds its own `v`, and the
+/// windows name the version the way About does.
+fn clean_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches(['v', 'V']).to_string()
+}
+
 fn parts(text: &str) -> [u32; 3] {
     let mut out = [0u32; 3];
     let core = text.trim().trim_start_matches(['v', 'V']);
@@ -229,7 +235,7 @@ fn latest_tag() -> Result<String, String> {
         let body = read_body(chain.request)?;
         let release: Release = serde_json::from_str(&body)
             .map_err(|_| "GitHub's answer could not be read".to_string())?;
-        let tag = release.tag_name.trim().to_string();
+        let tag = clean_tag(&release.tag_name);
         if tag.is_empty() {
             return Err("GitHub's answer had no version".to_string());
         }
@@ -272,7 +278,7 @@ unsafe fn read_body(request: HINTERNET) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{clean_tag, is_newer};
 
     #[test]
     fn a_newer_release_is_recognised() {
@@ -280,6 +286,13 @@ mod tests {
         assert!(is_newer("0.4.10", "0.4.9"));
         assert!(is_newer("v1.0.0", "0.9.9"));
         assert!(is_newer("v0.5.0-rc1", "0.4.1"));
+    }
+
+    #[test]
+    fn a_tag_loses_its_v_once() {
+        assert_eq!(clean_tag("v0.5.1"), "0.5.1");
+        assert_eq!(clean_tag(" V0.5.1 "), "0.5.1");
+        assert_eq!(clean_tag("0.5.1"), "0.5.1");
     }
 
     #[test]
