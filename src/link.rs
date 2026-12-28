@@ -223,16 +223,7 @@ fn session(
             return Err(io_error("no answer from the feed"));
         }
 
-        let mut status: u32 = 0;
-        let mut length = std::mem::size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            handles.request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null::<u16>(),
-            &mut status as *mut u32 as *mut c_void,
-            &mut length,
-            std::ptr::null_mut(),
-        );
+        let status = status_code(handles.request);
         if status != 101 {
             return Err(refusal(status));
         }
@@ -432,10 +423,10 @@ fn handle(shared: &Shared, text: &str) {
 
 /// The handles of one connection, closed in the order WinHTTP expects.
 #[derive(Default)]
-struct Chain {
-    session: HINTERNET,
-    connect: HINTERNET,
-    request: HINTERNET,
+pub(crate) struct Chain {
+    pub(crate) session: HINTERNET,
+    pub(crate) connect: HINTERNET,
+    pub(crate) request: HINTERNET,
     socket: HINTERNET,
 }
 
@@ -648,16 +639,7 @@ pub fn test_feed(feed_url: &str) -> Result<(), String> {
             return Err(io_error("no answer from the feed"));
         }
 
-        let mut status: u32 = 0;
-        let mut length = std::mem::size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            handles.request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null::<u16>(),
-            &mut status as *mut u32 as *mut c_void,
-            &mut length,
-            std::ptr::null_mut(),
-        );
+        let status = status_code(handles.request);
         if status == 200 {
             Ok(())
         } else {
@@ -674,6 +656,21 @@ fn refusal(status: u32) -> String {
         503 => "the feed has no key set".to_string(),
         other => format!("the feed answered HTTP {other}"),
     }
+}
+
+/// The HTTP status of a request that got an answer.
+pub(crate) unsafe fn status_code(request: HINTERNET) -> u32 {
+    let mut status: u32 = 0;
+    let mut length = std::mem::size_of::<u32>() as u32;
+    WinHttpQueryHeaders(
+        request,
+        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        std::ptr::null::<u16>(),
+        &mut status as *mut u32 as *mut c_void,
+        &mut length,
+        std::ptr::null_mut(),
+    );
+    status
 }
 
 pub(crate) fn io_error(what: &str) -> String {

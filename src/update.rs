@@ -5,7 +5,7 @@
 //! the user asked: a newer version is a menu item, not a dialog.
 
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Mutex;
 use std::thread;
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::link::io_error;
+use crate::link::{io_error, status_code, Chain};
 use crate::log;
 use crate::widget::wide;
 use crate::win::no_hwnd;
@@ -44,37 +44,40 @@ static ANNOUNCE: AtomicBool = AtomicBool::new(false);
 static HOST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// The version this build calls itself.
-pub fn version() -> &'static str {
+fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
 /// The tag of a newer release, when there is one.
 pub fn available() -> Option<String> {
-    match answer() {
+    match last() {
         Some(Answer::Newer(tag)) => Some(tag),
         _ => None,
     }
 }
 
-/// The last check's answer, for a user who asked for it.
-pub fn answer() -> Option<Answer> {
-    RESULT.lock().ok().and_then(|slot| slot.clone())
+/// The last check's answer, when the user asked for that check from the menu.
+pub fn announcement() -> Option<Answer> {
+    if ANNOUNCE.swap(false, Ordering::SeqCst) {
+        last()
+    } else {
+        None
+    }
 }
 
-/// Whether the answer that just arrived belongs in a window.
-pub fn take_announcement() -> bool {
-    ANNOUNCE.swap(false, Ordering::SeqCst)
+fn last() -> Option<Answer> {
+    RESULT.lock().ok().and_then(|slot| slot.clone())
 }
 
 /// Check once after start. A quiet check: a newer version only adds a menu item.
 pub fn start(host: HWND) {
-    HOST.store(host as *mut c_void, Ordering::Relaxed);
+    HOST.store(host, Ordering::Relaxed);
     request(false);
 }
 
 /// Check now, because the user chose the menu item.
 pub fn check_now(host: HWND) {
-    HOST.store(host as *mut c_void, Ordering::Relaxed);
+    HOST.store(host, Ordering::Relaxed);
     request(true);
 }
 
@@ -117,7 +120,7 @@ fn request(announce: bool) {
             let host = HOST.load(Ordering::Relaxed);
             if !host.is_null() {
                 unsafe {
-                    PostMessageW(host as HWND, WM_APP_UPDATE, 0, 0);
+                    PostMessageW(host, WM_APP_UPDATE, 0, 0);
                 }
             }
         });
@@ -166,11 +169,7 @@ struct Release {
 
 fn latest_tag() -> Result<String, String> {
     unsafe {
-        let mut chain = Chain {
-            session: null_mut(),
-            connect: null_mut(),
-            request: null_mut(),
-        };
+        let mut chain = Chain::default();
         chain.session = WinHttpOpen(
             wide("Exchange Tray update check").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -238,20 +237,6 @@ fn latest_tag() -> Result<String, String> {
     }
 }
 
-unsafe fn status_code(request: HINTERNET) -> u32 {
-    let mut status: u32 = 0;
-    let mut length = std::mem::size_of::<u32>() as u32;
-    WinHttpQueryHeaders(
-        request,
-        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        std::ptr::null::<u16>(),
-        &mut status as *mut u32 as *mut c_void,
-        &mut length,
-        std::ptr::null_mut(),
-    );
-    status
-}
-
 unsafe fn read_body(request: HINTERNET) -> Result<String, String> {
     let mut body: Vec<u8> = Vec::new();
     let mut buffer = vec![0u8; 4096];
@@ -283,25 +268,6 @@ unsafe fn read_body(request: HINTERNET) -> Result<String, String> {
         }
     }
     Ok(String::from_utf8_lossy(&body).to_string())
-}
-
-/// The handles of one request, closed in the order WinHTTP expects.
-struct Chain {
-    session: HINTERNET,
-    connect: HINTERNET,
-    request: HINTERNET,
-}
-
-impl Drop for Chain {
-    fn drop(&mut self) {
-        unsafe {
-            for handle in [self.request, self.connect, self.session] {
-                if !handle.is_null() {
-                    WinHttpCloseHandle(handle);
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

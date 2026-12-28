@@ -1185,10 +1185,7 @@ unsafe fn notice(p: *mut App, title: &str, text: &str) {
 /// A check made at start says nothing: a newer version only adds the download
 /// item to the menu, so the readout stays quiet.
 unsafe fn on_update(p: *mut App) {
-    if !crate::update::take_announcement() {
-        return;
-    }
-    match crate::update::answer() {
+    match crate::update::announcement() {
         Some(crate::update::Answer::Newer(tag)) => notice(
             p,
             "Update available",
